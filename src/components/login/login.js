@@ -13,6 +13,7 @@ import {
   User,
   Lock,
   ArrowRight,
+  X,
 } from 'lucide-react';
 import { toast, Toaster } from "react-hot-toast";
 
@@ -214,6 +215,9 @@ const Login = () => {
   const [formData, setFormData] = useState({ username: '', password: '' });
   const [errors, setErrors] = useState({ username: '', password: '' });
   const [isLoading, setIsLoading] = useState(false);
+  // El portal no expone autorrecuperación: el administrador restablece la contraseña
+  // desde Panel de Control y entrega una temporal. El botón explica ese flujo.
+  const [showRecovery, setShowRecovery] = useState(false);
 
   // Si la sesión sigue vigente, no tiene sentido mostrar el formulario.
   useEffect(() => {
@@ -462,11 +466,55 @@ const Login = () => {
           {/* Información adicional */}
           <div className="text-center text-sm text-gray-500">
             <p>¿Olvidaste tu contraseña?</p>
-            <Button variant="link" className="text-blue-600 hover:text-blue-700 p-0 h-auto">
+            <Button
+              variant="link"
+              className="text-blue-600 hover:text-blue-700 p-0 h-auto"
+              onClick={() => setShowRecovery(true)}
+            >
               Recuperar contraseña
             </Button>
           </div>
         </motion.div>
+
+        {/* Recuperación de contraseña */}
+        {showRecovery && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+            <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl">
+              <div className="mb-4 flex items-center justify-between">
+                <h2 className="text-lg font-semibold text-gray-900">Recuperar contraseña</h2>
+                <button
+                  type="button"
+                  onClick={() => setShowRecovery(false)}
+                  className="rounded-lg p-1 text-gray-500 hover:bg-gray-100 hover:text-gray-700"
+                  aria-label="Cerrar"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+              <p className="text-sm text-gray-600">
+                Por seguridad, la contraseña no se restablece desde este portal. Pide a un
+                administrador de FinDrive que la restablezca en <strong>Panel de Control → Usuarios</strong>:
+                el sistema generará una contraseña temporal y te la entregará por un canal seguro.
+              </p>
+              <div className="mt-4 rounded-xl bg-blue-50 p-4 text-sm text-blue-900">
+                <p className="font-medium">Administrador de la notaría</p>
+                <p className="mt-1">admin@findrive.local</p>
+              </div>
+              <p className="mt-4 text-xs text-gray-500">
+                Al iniciar con la contraseña temporal, FinDrive te pedirá cambiarla antes de continuar.
+              </p>
+              <div className="mt-6 flex justify-end">
+                <Button
+                  type="button"
+                  className="bg-blue-600 text-white hover:bg-blue-700"
+                  onClick={() => setShowRecovery(false)}
+                >
+                  Entendido
+                </Button>
+              </div>
+            </div>
+          </div>
+        )}
 
         {/* Versión */}
         <div className="fixed bottom-4 right-4 px-3 py-1 rounded-full bg-blue-600 text-white text-sm shadow-lg">
