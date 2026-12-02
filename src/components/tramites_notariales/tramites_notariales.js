@@ -1,6 +1,7 @@
 import React, { useState, useRef, useEffect, useMemo } from 'react';
 import mammoth from 'mammoth';
 import * as XLSX from 'xlsx';
+import toast from 'react-hot-toast';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
 import Error404 from '../error404/error404';
@@ -58,47 +59,260 @@ import {
   AlertTriangle,
   FileCheck,
   Briefcase,
-  Signature
+  Signature,
+  Loader2,
+  RefreshCw
 } from 'lucide-react';
+import {
+  useActividad,
+  useArchivos,
+  useArbolCarpetas,
+  useComparticionesEnviadas,
+  useDirectorio,
+  useRequeridos,
+  useTramites,
+} from '../../hooks/queries';
+import useApiMutation from '../../hooks/useApiMutation';
+import { queryKeys } from '../../query/queryClient';
+import tramitesService from '../../apis/services/tramites';
+import { archivosService, carpetasService, guardarBlob } from '../../apis/services/archivos';
+import comparticionesService from '../../apis/services/comparticiones';
+import {
+  adaptArchivo,
+  adaptCarpeta,
+  adaptDirectorio,
+  adaptDocumentoRequerido,
+  adaptDocumentoTramite,
+} from '../../apis/adapters';
+import { normalizarTexto } from '../../utils/format';
+
+// ==================== CONSTANTES DEL MÓDULO ====================
+const MODULO_ORIGEN = 'tramites_notariales';
+const TIPO_PERSONA_MORAL = 'moral';
+const TIPO_PERSONA_FISICA = 'fisica';
+
+/**
+ * Claves de caché que se invalidan al subir, registrar o eliminar documentos.
+ * Se construyen con los mismos filtros que usan los hooks de este módulo para
+ * que la invalidación coincida con la consulta exacta.
+ */
+const CLAVES_DOCUMENTOS = [
+  queryKeys.tramites({}),
+  queryKeys.archivos({}),
+  queryKeys.arbolCarpetas,
+];
+const CLAVES_CARPETAS = [queryKeys.arbolCarpetas, queryKeys.archivos({})];
+const CLAVES_COMPARTICIONES = [queryKeys.enviadas];
+
+const PERMISOS_VACIOS = { canView: false, canEdit: false, canDelete: false, canPrint: false };
+
+// Icono y color de la tarjeta de cada requisito (solo presentación).
+const ICONO_REQUISITO = [
+  { claves: ['acta'], icon: FileText, color: 'red' },
+  { claves: ['poder', 'representante'], icon: Shield, color: 'blue' },
+  { claves: ['registro', 'publico'], icon: Building, color: 'green' },
+  { claves: ['cedula', 'fiscal', 'constancia', 'situacion'], icon: CreditCard, color: 'yellow' },
+  { claves: ['comprobante', 'domicilio'], icon: MapPin, color: 'purple' },
+  { claves: ['identificacion', 'ine', 'pasaporte', 'licencia'], icon: FileCheck, color: 'pink' },
+  { claves: ['migratoria'], icon: Briefcase, color: 'indigo' },
+  { claves: ['efirma', 'firma'], icon: Signature, color: 'cyan' },
+  { claves: ['correo', 'email', 'electronico'], icon: Mail, color: 'yellow' },
+  { claves: ['telefono', 'contacto'], icon: Phone, color: 'purple' },
+];
+
+const iconoRequisito = (nombre = '') => {
+  const texto = normalizarTexto(nombre);
+  const encontrado = ICONO_REQUISITO.find(({ claves }) =>
+    claves.some((clave) => texto.includes(clave))
+  );
+  return encontrado
+    ? { icon: encontrado.icon, color: encontrado.color }
+    : { icon: FileText, color: 'orange' };
+};
+
+/** Palabras del nombre del requisito usadas para asignar archivos automáticamente. */
+const palabrasClave = (nombre = '') =>
+  normalizarTexto(nombre)
+    .split(/[^a-z0-9]+/)
+    .filter((palabra) => palabra.length > 3);
+
+/** Convierte un requisito del catálogo + su registro (si existe) en la tarjeta del módulo. */
+const construirDocumento = (requerido, registro, carpeta, archivos) => {
+  const tipoCampo = (requerido.tipoCampo || registro?.tipoCampo || 'archivo').toLowerCase();
+  const present = (registro?.status || '').toLowerCase() === 'present';
+  // El DTO del trámite no expone archivoId: se resuelve por carpeta y nombre original.
+  const archivo = registro?.nombreArchivoOriginal
+    ? archivos.find(
+        (a) => a.carpetaId === carpeta.id && a.nombre === registro.nombreArchivoOriginal
+      )
+    : null;
+
+  return {
+    // El id visual es el del requisito: es único dentro de la carpeta y estable
+    // entre recargas, así la clave `${carpetaId}-${id}` no cambia al guardar.
+    id: requerido.id,
+    requeridoId: requerido.id,
+    documentoId: registro?.id ?? null,
+    archivoId: archivo?.id ?? null,
+    name: requerido.nombre,
+    nombre: requerido.nombre,
+    status: present ? 'present' : 'missing',
+    description: present ? 'Documento validado y almacenado' : 'Documento requerido pendiente',
+    type: tipoCampo === 'texto' ? 'text' : 'file',
+    tipoCampo,
+    value: registro?.valorTexto || '',
+    valorTexto: registro?.valorTexto || '',
+    nombreArchivo: registro?.nombreArchivoOriginal || '',
+    tamano: Number(registro?.tamanoArchivo || 0),
+    subidoPor: registro?.subidoPor || '',
+    fechaSubida: registro?.fechaSubida || '',
+    keywords: palabrasClave(requerido.nombre),
+    ...iconoRequisito(requerido.nombre),
+  };
+};
+
+/** Checklist de una carpeta: catálogo por tipo de persona cruzado con sus registros. */
+const construirDocumentos = (carpeta, requeridos, tramites, archivos) => {
+  const tipoPersona = (carpeta.tipoPersona || '').toLowerCase();
+  const catalogo = requeridos[tipoPersona] || [];
+  const registrados = tramites.filter((t) => t.carpetaId === carpeta.id);
+
+  const delCatalogo = catalogo.map((requerido) =>
+    construirDocumento(
+      requerido,
+      registrados.find((t) => t.documentoRequeridoId === requerido.id),
+      carpeta,
+      archivos
+    )
+  );
+
+  // Requisitos que ya no están activos en el catálogo pero tienen registro en la carpeta.
+  const idsCatalogo = new Set(catalogo.map((r) => r.id));
+  const huerfanos = registrados
+    .filter((t) => !idsCatalogo.has(t.documentoRequeridoId))
+    .map((t) =>
+      construirDocumento(
+        {
+          id: t.documentoRequeridoId,
+          nombre: t.nombreDocumentoRequerido || 'Documento',
+          tipoCampo: t.tipoCampo,
+        },
+        t,
+        carpeta,
+        archivos
+      )
+    );
+
+  return [...delCatalogo, ...huerfanos];
+};
+
+const construirCarpeta = (dto, indice, requeridos, tramites, archivos) => {
+  const carpeta = adaptCarpeta(dto, indice);
+  const documentos = construirDocumentos(carpeta, requeridos, tramites, archivos);
+  const subfolders = (dto.subcarpetas || []).map((hijo, i) =>
+    construirCarpeta(hijo, i, requeridos, tramites, archivos)
+  );
+
+  return {
+    ...carpeta,
+    // adaptCarpeta devuelve `nombre`; la vista usa `name` en varios puntos.
+    name: carpeta.nombre,
+    size: carpeta.tamanoLegible,
+    fechaOrden: dto.fechaModificacion ? new Date(dto.fechaModificacion).getTime() : 0,
+    documents: documentos,
+    subfolders,
+    completedCount: documentos.filter((doc) => doc.status === 'present').length,
+    totalCount: documentos.length,
+  };
+};
+
+const buscarCarpeta = (carpetas, carpetaId) => {
+  if (carpetaId === null || carpetaId === undefined) return null;
+  for (const carpeta of carpetas) {
+    if (carpeta.id === carpetaId) return carpeta;
+    const encontrada = buscarCarpeta(carpeta.subfolders || [], carpetaId);
+    if (encontrada) return encontrada;
+  }
+  return null;
+};
+
+const contarCarpetas = (carpetas) =>
+  carpetas.reduce((total, carpeta) => total + 1 + contarCarpetas(carpeta.subfolders || []), 0);
+
+const contarDocumentos = (carpetas) =>
+  carpetas.reduce(
+    (total, carpeta) =>
+      total + (carpeta.documents?.length || 0) + contarDocumentos(carpeta.subfolders || []),
+    0
+  );
+
+/** Nivel de compartición que corresponde a los cuatro interruptores de la pantalla. */
+const permisoDesdeFlags = (permisos) => {
+  if (!permisos) return null;
+  if (permisos.canDelete) return 'compartir';
+  if (permisos.canEdit) return 'editar';
+  if (permisos.canPrint) return 'leer';
+  if (permisos.canView) return 'ver';
+  return null;
+};
+
+/** Sube el archivo a la carpeta y crea o actualiza el DocumentoTramite del requisito. */
+const adjuntarArchivoADocumento = async ({ carpeta, documento, archivo, onProgress }) => {
+  const subida = await archivosService.subir(archivo, {
+    carpetaId: carpeta.id,
+    moduloOrigen: MODULO_ORIGEN,
+    onProgress,
+  });
+  const archivoId = subida?.archivo?.id ?? subida?.id ?? null;
+  const datos = {
+    status: 'present',
+    archivoId,
+    nombreArchivoOriginal: archivo.name,
+    tamanoArchivo: archivo.size,
+    tipoMime: subida?.tipoMime || archivo.type || null,
+  };
+
+  if (documento.documentoId) {
+    try {
+      await tramitesService.actualizar(documento.documentoId, datos);
+      return subida;
+    } catch (error) {
+      // El registro se dio de baja: se crea uno nuevo para el mismo requisito.
+      if (error?.status !== 404) throw error;
+    }
+  }
+
+  await tramitesService.crear({
+    carpetaId: carpeta.id,
+    documentoRequeridoId: documento.requeridoId ?? documento.id,
+    ...datos,
+  });
+  return subida;
+};
 
 // ==================== COMPONENTE PARA GRID DE SUBIDA DE DOCUMENTOS ====================
 const DocumentUploadGrid = ({ 
   folder, 
   parentFolderName,
   onBack,
-  uploadedFiles = {},
   onFileUpload,
   onFileDelete,
-  onMassUpload
+  onFileView,
+  onFileDownload,
+  onSaveText,
+  onMassUpload,
+  isPending = false,
+  subida = null
 }) => {
   const [isDragging, setIsDragging] = useState(false);
   const [textFieldValues, setTextFieldValues] = useState({});
   const fileInputRef = useRef(null);
   const massUploadRef = useRef(null);
+  const pendingDocumentRef = useRef(null);
 
-  // Documentos para Persona Moral
-  const DOCUMENTOS_MORAL = [
-    { id: 'acta', name: 'Acta Constitutiva', icon: FileText, color: 'red' },
-    { id: 'poder', name: 'Poder Representante Legal', icon: Shield, color: 'blue' },
-    { id: 'registro', name: 'Registro Público Comercio', icon: Building, color: 'green' },
-    { id: 'cedula', name: 'Cédula Identificación Fiscal', icon: User, color: 'yellow' },
-    { id: 'comprobante', name: 'Comprobante Domicilio Fiscal', icon: MapPin, color: 'purple' },
-    { id: 'identificacion', name: 'Identificación Oficial', icon: FileCheck, color: 'pink' },
-    { id: 'forma', name: 'Forma Migratoria', icon: Briefcase, color: 'indigo' },
-    { id: 'efirma1', name: 'E-firma Razón Social', icon: Signature, color: 'cyan' },
-    { id: 'efirma2', name: 'E-firma Representante', icon: Users, color: 'orange' }
-  ];
-
-  // Documentos para Persona Física
-  const DOCUMENTOS_FISICA = [
-    { id: 'ine', name: 'INE, Pasaporte o Licencia', icon: FileText, color: 'red' },
-    { id: 'comprobante', name: 'Comprobante de Domicilio', icon: MapPin, color: 'blue' },
-    { id: 'constancia', name: 'Constancia de Situación Fiscal', icon: FileCheck, color: 'green' },
-    { id: 'correo', name: 'Correo Electrónico', icon: Mail, color: 'yellow', type: 'text' },
-    { id: 'telefono', name: 'Teléfono de Contacto', icon: Phone, color: 'purple', type: 'text' }
-  ];
-
-  const documentos = folder?.tipoPersona === 'moral' ? DOCUMENTOS_MORAL : DOCUMENTOS_FISICA;
+  // El checklist sale del catálogo de requisitos (backend) cruzado con los
+  // documentos registrados en la carpeta; no hay listas escritas a mano.
+  const documentos = folder?.documents || [];
 
   const getIconColor = (color) => {
     const colors = {
@@ -147,37 +361,33 @@ const DocumentUploadGrid = ({
     if (onMassUpload) {
       onMassUpload(files);
     }
+    e.target.value = '';
   };
 
-  const handleFileUploadClick = (docId) => {
+  const handleFileUploadClick = (document) => {
+    pendingDocumentRef.current = document;
     fileInputRef.current?.click();
-    fileInputRef.current.dataset.docId = docId;
   };
 
   const handleFileChange = (e) => {
     const file = e.target.files?.[0];
-    if (file && onFileUpload) {
-      const docId = fileInputRef.current.dataset.docId;
-      onFileUpload(docId, file);
+    const documento = pendingDocumentRef.current;
+    if (file && documento && onFileUpload) {
+      onFileUpload(documento, file);
     }
+    e.target.value = '';
+    pendingDocumentRef.current = null;
   };
 
-  const getDocumentStatus = (docId) => {
-    const fileKey = `${folder?.id}-${docId}`;
-    return uploadedFiles[fileKey] ? 'uploaded' : 'pending';
-  };
+  const getTextFieldValue = (document) =>
+    textFieldValues[`${folder?.id}-${document.id}`] ?? document.valorTexto ?? '';
 
-  const handleTextFieldChange = (docId, value) => {
-    const fileKey = `${folder?.id}-${docId}`;
+  const handleTextFieldChange = (document, value) => {
+    const fileKey = `${folder?.id}-${document.id}`;
     setTextFieldValues(prev => ({
       ...prev,
       [fileKey]: value
     }));
-  };
-
-  const getTextFieldValue = (docId) => {
-    const fileKey = `${folder?.id}-${docId}`;
-    return textFieldValues[fileKey] || '';
   };
 
   // ==================== FUNCIÓN DE LOGOUT ====================
@@ -242,7 +452,7 @@ const DocumentUploadGrid = ({
               </h2>
               <p className="text-sm text-gray-600">
                 <span className="font-semibold">
-                  {folder?.tipoPersona === 'moral' ? 'Persona Moral' : 'Persona Física'}
+                  {folder?.tipoPersona === TIPO_PERSONA_MORAL ? 'Persona Moral' : 'Persona Física'}
                 </span>
                 {' • '}
                 Vista completa de documentos y estado de validación
@@ -252,7 +462,8 @@ const DocumentUploadGrid = ({
         </div>
         <button 
           onClick={handleMassUploadClick}
-          className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors"
+          disabled={isPending}
+          className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
         >
           <Files className="h-4 w-4" />
           Subida Masiva
@@ -269,10 +480,12 @@ const DocumentUploadGrid = ({
       >
         <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
           {documentos.map((document) => {
-            const fileKey = `${folder?.id}-${document.id}`;
-            const uploadedFile = uploadedFiles[fileKey];
-            const status = getDocumentStatus(document.id);
+            const uploadedFile = document.nombreArchivo
+              ? { name: document.nombreArchivo, size: document.tamano }
+              : null;
+            const status = document.status === 'present' ? 'uploaded' : 'pending';
             const IconComponent = document.icon;
+            const subiendoEste = subida?.clave === `${folder?.id}-${document.id}`;
 
             return (
               <div 
@@ -286,7 +499,7 @@ const DocumentUploadGrid = ({
                   </div>
                   <div className="flex items-center gap-1">
                     {document.type === 'text' ? (
-                      getTextFieldValue(document.id) ? (
+                      getTextFieldValue(document) ? (
                         <CheckCircle className="h-5 w-5 text-green-600" />
                       ) : (
                         <AlertCircle className="h-5 w-5 text-red-600" />
@@ -306,7 +519,7 @@ const DocumentUploadGrid = ({
                   {document.name}
                 </h3>
                 <p className="text-sm text-gray-600 mb-4">
-                  {document.type === 'text' ? 'Ingresa tu ' + document.name.toLowerCase() : 'Documento requerido pendiente'}
+                  {document.type === 'text' ? 'Ingresa tu ' + document.name.toLowerCase() : document.description}
                 </p>
 
                 {/* Contenido según tipo */}
@@ -314,8 +527,8 @@ const DocumentUploadGrid = ({
                   <input
                     type="text"
                     placeholder={`Ingresa tu ${document.name.toLowerCase()}`}
-                    value={getTextFieldValue(document.id)}
-                    onChange={(e) => handleTextFieldChange(document.id, e.target.value)}
+                    value={getTextFieldValue(document)}
+                    onChange={(e) => handleTextFieldChange(document, e.target.value)}
                     className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
                   />
                 ) : (
@@ -343,37 +556,51 @@ const DocumentUploadGrid = ({
                 <div className="flex gap-2">
                   {document.type === 'text' ? (
                     <button
-                      className="flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium"
-                      disabled={!getTextFieldValue(document.id)}
+                      onClick={() => onSaveText?.(document, getTextFieldValue(document))}
+                      className="flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium disabled:opacity-60 disabled:cursor-not-allowed"
+                      disabled={isPending || !getTextFieldValue(document)}
                     >
                       Guardar
                     </button>
                   ) : (
                     <>
                       <button
-                        onClick={() => handleFileUploadClick(document.id)}
-                        className="flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium flex items-center justify-center gap-2"
+                        onClick={() => handleFileUploadClick(document)}
+                        disabled={isPending}
+                        className="flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
                       >
-                        <CloudUpload className="h-4 w-4" />
-                        Subir
+                        {subiendoEste ? (
+                          <>
+                            <Loader2 className="h-4 w-4 animate-spin" />
+                            {subida?.porcentaje ?? 0}%
+                          </>
+                        ) : (
+                          <>
+                            <CloudUpload className="h-4 w-4" />
+                            Subir
+                          </>
+                        )}
                       </button>
                       {uploadedFile && (
                         <>
                           <button
+                            onClick={() => onFileView?.(document)}
                             className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
                             title="Ver archivo"
                           >
                             <Eye className="h-4 w-4" />
                           </button>
                           <button
+                            onClick={() => onFileDownload?.(document)}
                             className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
                             title="Descargar"
                           >
                             <Download className="h-4 w-4" />
                           </button>
                           <button
-                            onClick={() => onFileDelete?.(document.id)}
-                            className="px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors"
+                            onClick={() => onFileDelete?.(document)}
+                            disabled={isPending}
+                            className="px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
                             title="Eliminar"
                           >
                             <Trash2 className="h-4 w-4" />
@@ -410,209 +637,358 @@ const DocumentUploadGrid = ({
 };
 
 const TramitesNotariales = () => {
-  // Estado para la búsqueda
+  // ==================== DATOS DE LA API ====================
+  // Carpetas, archivos, documentos de trámite, catálogo de requisitos, usuarios y
+  // bitácora vienen del backend. No hay carpetas, usuarios ni actividad escritos a mano.
+  const {
+    data: arbolDto,
+    isLoading: cargandoCarpetas,
+    isError: errorCarpetas,
+    error: detalleErrorCarpetas,
+    refetch: recargarCarpetas,
+  } = useArbolCarpetas();
+  const {
+    data: archivosDto,
+    isLoading: cargandoArchivos,
+    isError: errorArchivos,
+    refetch: recargarArchivos,
+  } = useArchivos({});
+  const {
+    data: tramitesDto,
+    isLoading: cargandoTramites,
+    isError: errorTramites,
+    refetch: recargarTramites,
+  } = useTramites({});
+  const { data: requeridosMoralDto } = useRequeridos({ tipoPersona: TIPO_PERSONA_MORAL });
+  const { data: requeridosFisicaDto } = useRequeridos({ tipoPersona: TIPO_PERSONA_FISICA });
+  const { data: directorioDto } = useDirectorio();
+  const { data: actividadDto } = useActividad(20);
+  const { data: comparticionesDto } = useComparticionesEnviadas();
+
+  // Catálogo de requisitos por tipo de persona: define el checklist de cada carpeta.
+  const requeridos = useMemo(
+    () => ({
+      [TIPO_PERSONA_MORAL]: (requeridosMoralDto || [])
+        .map(adaptDocumentoRequerido)
+        .sort((a, b) => a.orden - b.orden),
+      [TIPO_PERSONA_FISICA]: (requeridosFisicaDto || [])
+        .map(adaptDocumentoRequerido)
+        .sort((a, b) => a.orden - b.orden),
+    }),
+    [requeridosMoralDto, requeridosFisicaDto]
+  );
+
+  const tramites = useMemo(
+    () => (Array.isArray(tramitesDto) ? tramitesDto : []).map(adaptDocumentoTramite),
+    [tramitesDto]
+  );
+
+  const archivos = useMemo(
+    () => (Array.isArray(archivosDto) ? archivosDto : []).map(adaptArchivo),
+    [archivosDto]
+  );
+
+  // Carpetas del árbol con su checklist ya cruzado contra los documentos de trámite.
+  const folders = useMemo(() => {
+    const lista = Array.isArray(arbolDto) ? arbolDto : [];
+    return lista.map((dto, indice) => construirCarpeta(dto, indice, requeridos, tramites, archivos));
+  }, [arbolDto, requeridos, tramites, archivos]);
+
+  // Directorio de usuarios (nombre, correo y rol): alimenta la gestión de permisos.
+  const users = useMemo(
+    () => (Array.isArray(directorioDto) ? directorioDto : []).map(adaptDirectorio),
+    [directorioDto]
+  );
+
+  // Comparticiones activas por carpeta: { carpetaId: { usuarioId: { permisos, comparticionId } } }.
+  const folderPermissions = useMemo(() => {
+    const mapa = {};
+    (Array.isArray(comparticionesDto) ? comparticionesDto : [])
+      .filter((c) => c.tipoRecurso === 'carpeta' && c.activo && !c.expirada)
+      .forEach((c) => {
+        mapa[c.recursoId] = mapa[c.recursoId] || {};
+        mapa[c.recursoId][c.usuarioDestinoId] = {
+          comparticionId: c.id,
+          canView: Boolean(c.canVer),
+          canEdit: Boolean(c.canModificar),
+          canDelete: Boolean(c.canEliminar),
+          canPrint: Boolean(c.canImprimir),
+        };
+      });
+    return mapa;
+  }, [comparticionesDto]);
+
+  // Bitácora real del usuario (historial del backend, no entradas inventadas).
+  const activityLog = useMemo(
+    () =>
+      (Array.isArray(actividadDto) ? actividadDto : []).map((entrada) => ({
+        id: entrada.id,
+        action: entrada.titulo || 'Actividad registrada',
+        details: entrada.descripcion || '',
+        timestamp: entrada.fecha,
+        user: entrada.usuario || 'Sistema',
+        tipo: entrada.tipo || 'sistema',
+      })),
+    [actividadDto]
+  );
+
+  const cargando = cargandoCarpetas || cargandoArchivos || cargandoTramites;
+  const hayErrorCarga = errorCarpetas || errorArchivos || errorTramites;
+  const mensajeErrorCarga =
+    detalleErrorCarpetas?.message ||
+    'No se pudieron cargar las carpetas, los archivos y los documentos de trámite.';
+
+  const reintentarCarga = () => {
+    recargarCarpetas();
+    recargarArchivos();
+    recargarTramites();
+  };
+
+  // ==================== MUTACIONES ====================
+  // Todas invalidan las claves afectadas; ninguna simula el guardado en local.
+  const subirArchivos = useApiMutation(
+    async ({ lista, carpetaId, onProgress }) => {
+      const resultados = [];
+      for (let i = 0; i < lista.length; i += 1) {
+        resultados.push(
+          await archivosService.subir(lista[i], {
+            carpetaId,
+            moduloOrigen: MODULO_ORIGEN,
+            onProgress: (porcentaje) =>
+              onProgress?.(Math.round(((i + porcentaje / 100) / lista.length) * 100)),
+          })
+        );
+      }
+      return resultados;
+    },
+    { invalidate: CLAVES_CARPETAS }
+  );
+
+  const subirDocumento = useApiMutation(
+    ({ carpeta, documento, archivo, onProgress }) =>
+      adjuntarArchivoADocumento({ carpeta, documento, archivo, onProgress }),
+    { invalidate: CLAVES_DOCUMENTOS }
+  );
+
+  const subirLoteDocumentos = useApiMutation(
+    async ({ carpeta, asignaciones, onProgress }) => {
+      for (let i = 0; i < asignaciones.length; i += 1) {
+        const { documento, archivo } = asignaciones[i];
+        await adjuntarArchivoADocumento({
+          carpeta,
+          documento,
+          archivo,
+          onProgress: (porcentaje) =>
+            onProgress?.(Math.round(((i + porcentaje / 100) / asignaciones.length) * 100)),
+        });
+      }
+      return asignaciones.length;
+    },
+    { invalidate: CLAVES_DOCUMENTOS }
+  );
+
+  const guardarTexto = useApiMutation(
+    async ({ carpetaId, requeridoId, documentoId, valorTexto }) => {
+      const datos = { status: 'present', valorTexto: valorTexto.trim() };
+      if (documentoId) {
+        try {
+          await tramitesService.actualizar(documentoId, datos);
+          return true;
+        } catch (error) {
+          // El registro se dio de baja: se crea uno nuevo para el mismo requisito.
+          if (error?.status !== 404) throw error;
+        }
+      }
+      await tramitesService.crear({ carpetaId, documentoRequeridoId: requeridoId, ...datos });
+      return true;
+    },
+    { invalidate: CLAVES_DOCUMENTOS }
+  );
+
+  const eliminarDocumento = useApiMutation((documentoId) => tramitesService.eliminar(documentoId), {
+    invalidate: CLAVES_DOCUMENTOS,
+  });
+
+  const crearCarpeta = useApiMutation(
+    ({ nombre, carpetaPadreId, tipoPersona }) =>
+      carpetasService.crear({ nombre, carpetaPadreId, moduloOrigen: MODULO_ORIGEN, tipoPersona }),
+    { invalidate: CLAVES_CARPETAS }
+  );
+  const renombrarCarpeta = useApiMutation(
+    ({ carpetaId, nombre }) => carpetasService.renombrar(carpetaId, nombre),
+    { invalidate: CLAVES_CARPETAS }
+  );
+  const moverCarpeta = useApiMutation(
+    ({ carpetaId, nombre, carpetaPadreId }) => carpetasService.mover(carpetaId, nombre, carpetaPadreId),
+    { invalidate: CLAVES_CARPETAS }
+  );
+  const eliminarCarpeta = useApiMutation((carpetaId) => carpetasService.eliminar(carpetaId), {
+    invalidate: CLAVES_CARPETAS,
+  });
+  const renombrarArchivo = useApiMutation(
+    ({ archivoId, nombre }) => archivosService.renombrar(archivoId, nombre),
+    { invalidate: CLAVES_CARPETAS }
+  );
+  const moverArchivo = useApiMutation(
+    ({ archivoId, nombre, carpetaId }) => archivosService.mover(archivoId, nombre, carpetaId),
+    { invalidate: CLAVES_CARPETAS }
+  );
+  const eliminarArchivo = useApiMutation((archivoId) => archivosService.eliminar(archivoId), {
+    invalidate: CLAVES_CARPETAS,
+  });
+  const compartirCarpeta = useApiMutation((payload) => comparticionesService.crear(payload), {
+    invalidate: CLAVES_COMPARTICIONES,
+  });
+  const actualizarComparticion = useApiMutation(
+    ({ id, permiso }) => comparticionesService.actualizar(id, { permiso }),
+    { invalidate: CLAVES_COMPARTICIONES }
+  );
+  const revocarComparticion = useApiMutation((id) => comparticionesService.revocar(id), {
+    invalidate: CLAVES_COMPARTICIONES,
+  });
+  const pegarElementos = useApiMutation(
+    async ({ carpetas, archivosACopiar, carpetaPadreId }) => {
+      let copiados = 0;
+      for (const carpeta of carpetas) {
+        const nueva = await carpetasService.crear({
+          nombre: carpeta.nombreCopia,
+          carpetaPadreId,
+          moduloOrigen: MODULO_ORIGEN,
+          tipoPersona: carpeta.tipoPersona || null,
+        });
+        // Se copian los documentos ya capturados del original (texto o archivo).
+        for (const documento of carpeta.documents || []) {
+          if (documento.status !== 'present') continue;
+          if (!documento.archivoId && !documento.valorTexto) continue;
+          await tramitesService.crear({
+            carpetaId: nueva.id,
+            documentoRequeridoId: documento.requeridoId,
+            status: 'present',
+            valorTexto: documento.valorTexto || null,
+            archivoId: documento.archivoId || null,
+          });
+        }
+        copiados += 1;
+      }
+      for (const archivo of archivosACopiar) {
+        const { blob, nombre } = await archivosService.descargar(archivo.id);
+        const copia = new File([blob], archivo.nombreCopia || nombre || archivo.name, {
+          type: blob.type || 'application/octet-stream',
+        });
+        await archivosService.subir(copia, { carpetaId: carpetaPadreId, moduloOrigen: MODULO_ORIGEN });
+        copiados += 1;
+      }
+      return copiados;
+    },
+    // La copia crea documentos de trámite: se refrescan también sus claves.
+    { invalidate: CLAVES_DOCUMENTOS }
+  );
+
+  // ==================== ESTADO DE LA INTERFAZ ====================
   const [searchTerm, setSearchTerm] = useState('');
-  // Estado para la vista actual
   const [currentView, setCurrentView] = useState('folders');
   // ==================== ESTADO DE ERRORES ====================
   const [error, setError] = useState(null);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
   const [showError404, setShowError404] = useState(false);
- // 'folders' | 'folder-detail'
-  const [selectedFolder, setSelectedFolder] = useState(null);
+
+  // Carpetas seleccionadas por id: el objeto se recalcula desde la API en cada
+  // recarga, así nunca se muestra una copia vieja tras subir o eliminar.
+  const [selectedFolderId, setSelectedFolderId] = useState(null);
+  const selectedFolder = useMemo(
+    () => buscarCarpeta(folders, selectedFolderId),
+    [folders, selectedFolderId]
+  );
+  const setSelectedFolder = (folder) => setSelectedFolderId(folder ? folder.id : null);
+
+  const [selectedSubfolderId, setSelectedSubfolderId] = useState(null);
+  const selectedSubfolder = useMemo(
+    () => buscarCarpeta(folders, selectedSubfolderId),
+    [folders, selectedSubfolderId]
+  );
+
   // Estado para el modal de documento
   const [showDocumentModal, setShowDocumentModal] = useState(false);
   const [selectedDocument, setSelectedDocument] = useState(null);
   // Estado para drag & drop
   const [isDragging, setIsDragging] = useState(false);
-  const [draggedFiles, setDraggedFiles] = useState([]);
-  // Estado para archivos subidos
-  const [uploadedFiles, setUploadedFiles] = useState({});
-  // Estado para campos de texto (correo y teléfono)
+  // Borrador de los campos de texto (correo y teléfono) antes de guardarlos.
   const [textFieldValues, setTextFieldValues] = useState({});
   // Estado para subida masiva
   const [showMassUploadModal, setShowMassUploadModal] = useState(false);
   const [massUploadFiles, setMassUploadFiles] = useState([]);
   // Estado para modal de permisos
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
-  const [selectedFolderForPermissions, setSelectedFolderForPermissions] = useState(null);
-  
+  const [selectedFolderForPermissionsId, setSelectedFolderForPermissionsId] = useState(null);
+  const selectedFolderForPermissions = useMemo(
+    () => buscarCarpeta(folders, selectedFolderForPermissionsId),
+    [folders, selectedFolderForPermissionsId]
+  );
+  // Cambios de permisos aún no enviados al backend.
+  const [permisosBorrador, setPermisosBorrador] = useState({});
+
   // Estado para modal de crear carpeta PRINCIPAL (solo nombre)
   const [showCreateMainFolderModal, setShowCreateMainFolderModal] = useState(false);
   const [newMainFolderData, setNewMainFolderData] = useState({
     name: ''
   });
-  
+
   // Estado para modal de crear SUBCARPETA (con tipo de persona)
   const [showCreateSubfolderModal, setShowCreateSubfolderModal] = useState(false);
   const [newSubfolderData, setNewSubfolderData] = useState({
     name: '',
-    tipoPersona: 'moral'
+    tipoPersona: TIPO_PERSONA_MORAL
   });
-  
-  // Estado para modal de tipo de persona en SUBCARPETA
-  const [showPersonTypeModal, setShowPersonTypeModal] = useState(false);
-  const [selectedSubfolderForPersonType, setSelectedSubfolderForPersonType] = useState(null);
-  const [selectedPersonType, setSelectedPersonType] = useState('moral');
-  
-  // Estado para agregar nuevo usuario en permisos
+  const [showSubfolderModal, setShowSubfolderModal] = useState(false);
+
+  // Estado para agregar un usuario del directorio a los permisos de la carpeta
   const [showAddUserModal, setShowAddUserModal] = useState(false);
   const [newUserData, setNewUserData] = useState({
-    name: '',
-    email: '',
-    phone: '',
-    permissions: {
-      canView: false,
-      canEdit: false,
-      canDelete: false,
-      canPrint: false
-    }
+    usuarioId: null,
+    busqueda: '',
+    permissions: { ...PERMISOS_VACIOS }
   });
-  
-  // Estado para almacenar carpetas compartidas por banca
-  const [sharedFoldersByBanca, setSharedFoldersByBanca] = useState({});
-  
+
   // Estado para pestañas de navegación
   const [activeTab, setActiveTab] = useState('mis-archivos'); // 'mis-archivos', 'compartidos', 'recientes'
-  
-  // Estado para log de actividad
-  const [activityLog, setActivityLog] = useState([]);
-  
-  // Función para registrar actividad
-  const logActivity = (action, details) => {
-    const newActivity = {
-      id: activityLog.length + 1,
-      action,
-      details,
-      timestamp: new Date().toISOString(),
-      user: 'Usuario Actual' // Puedes reemplazar con el usuario logueado
-    };
-    setActivityLog(prev => [newActivity, ...prev]);
-  };
-  // Función para guardar campos de texto (correo y teléfono)
-  const handleSaveTextFields = () => {
-    if (!selectedFolder) return;
 
-    // Actualizar los documentos de la carpeta con los valores guardados
-    const updatedFolders = folders.map(folder => {
-      if (folder.id === selectedFolder.id) {
-        const updatedDocuments = folder.documents.map(doc => {
-          const fileKey = `${folder.id}-${doc.id}`;
-          const textValue = textFieldValues[fileKey];
-          
-          if (doc.type === 'text' && textValue) {
-            return {
-              ...doc,
-              value: textValue,
-              status: 'present',
-              color: 'green'
-            };
-          }
-          return doc;
-        });
-        
-        return {
-          ...folder,
-          documents: updatedDocuments
-        };
-      }
-      return folder;
-    });
-
-    setFolders(updatedFolders);
-    setSelectedFolder(updatedFolders.find(f => f.id === selectedFolder.id));
-    
-    logActivity(
-      'Datos guardados',
-      `Se guardaron los datos de correo y telefono en la carpeta "${selectedFolder.name}"`
-    );
-  };
-
-  // Funciones para calcular estadísticas dinámicas
-  const calculateTotalFiles = () => {
-    let total = 0;
-    folders.forEach(folder => {
-      if (folder.documents) {
-        total += folder.documents.length;
-      }
-    });
-    return total;
-  };
-
-  const calculateFolders = () => {
-    return folders.length;
-  };
-
-  const calculateSharedFolders = () => {
-    // Contar carpetas que tienen usuarios con permisos
-    let sharedCount = 0;
-    folders.forEach(folder => {
-      if (folderPermissions[folder.id]) {
-        const userCount = Object.keys(folderPermissions[folder.id]).length;
-        if (userCount > 0) {
-          sharedCount++;
-        }
-      }
-    });
-    return sharedCount;
-  };
-
-  const calculateStorageUsed = () => {
-    let totalSize = 0;
-    folders.forEach(folder => {
-      if (folder.size) {
-        const sizeStr = folder.size.toLowerCase().trim();
-        const value = parseFloat(sizeStr);
-        if (sizeStr.includes('gb')) {
-          totalSize += value;
-        } else if (sizeStr.includes('mb')) {
-          totalSize += value / 1024;
-        } else if (sizeStr.includes('kb')) {
-          totalSize += value / (1024 * 1024);
-        }
-      }
-    });
-    return totalSize.toFixed(1);
-  };
-
-    // Estado para vista (iconos o lista)
+  // Estado para vista (iconos o lista)
   const [viewMode, setViewMode] = useState('grid'); // 'grid' | 'list'
-  
+
   // Estado para ordenamiento
   const [sortBy, setSortBy] = useState('name-asc'); // 'name-asc', 'name-desc', 'date-asc', 'date-desc'
   const [showSortMenu, setShowSortMenu] = useState(false);
-  
+
   // Estado para selección de carpetas/archivos
   const [selectedItems, setSelectedItems] = useState([]);
-  
+
   // Estado para modal de renombrar
   const [showRenameModal, setShowRenameModal] = useState(false);
   const [itemToRename, setItemToRename] = useState(null);
   const [newItemName, setNewItemName] = useState('');
-  
+
   // Estado para portapapeles (copiar/cortar)
   const [clipboard, setClipboard] = useState({ items: [], action: null }); // action: 'copy' | 'cut'
-  
+
   // Estado para modal de Mover
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [moveDestination, setMoveDestination] = useState(null);
-  
-  // Estado para modal de Eliminar
-  
+
   // Estado para modal de progreso de documentos
   const [showProgressModal, setShowProgressModal] = useState(false);
-  const [selectedFolderForProgress, setSelectedFolderForProgress] = useState(null);
+  const [selectedFolderForProgressId, setSelectedFolderForProgressId] = useState(null);
+  const selectedFolderForProgress = useMemo(
+    () => buscarCarpeta(folders, selectedFolderForProgressId),
+    [folders, selectedFolderForProgressId]
+  );
   const [showDeleteModal, setShowDeleteModal] = useState(false);
-  
+
   // Referencias para inputs de archivo
   const fileInputRefs = useRef({});
   const massUploadInputRef = useRef(null);
   const uploadFileInputRef = useRef(null);
   const standaloneFileInputRef = useRef(null);
-  
-  // Estado para archivos sueltos (fuera de carpetas)
-  const [standaloneFiles, setStandaloneFiles] = useState([]);
-  
+
   // Estado para modal de vista previa de archivos sueltos
   const [showStandalonePreviewModal, setShowStandalonePreviewModal] = useState(false);
   const [selectedStandaloneFile, setSelectedStandaloneFile] = useState(null);
@@ -622,287 +998,98 @@ const TramitesNotariales = () => {
   const [folderPath, setFolderPath] = useState([]); // Ruta de navegación: [folderId1, folderId2, ...]
   const [currentFolderId, setCurrentFolderId] = useState(null); // ID de la carpeta actual (null = raíz)
 
-  // Datos de usuarios para gestión de permisos
-  const [users] = useState([
-    {
-      id: 1,
-      name: "Juan Pérez",
-      email: "juan.perez@empresa.com",
-      role: "Administrador",
-      avatar: "JP",
-      phone: "+52 55 1234 5678",
-      lastAccess: "2025-09-10 14:30"
-    },
-    {
-      id: 2,
-      name: "María González",
-      email: "maria.gonzalez@empresa.com",
-      role: "Editor",
-      avatar: "MG",
-      phone: "+52 55 8765 4321",
-      lastAccess: "2025-09-10 12:15"
-    },
-    {
-      id: 3,
-      name: "Carlos Rodríguez",
-      email: "carlos.rodriguez@empresa.com",
-      role: "Visualizador",
-      avatar: "CR",
-      phone: "+52 55 9876 5432",
-      lastAccess: "2025-09-09 16:45"
-    },
-    {
-      id: 4,
-      name: "Ana Martínez",
-      email: "ana.martinez@empresa.com",
-      role: "Editor",
-      avatar: "AM",
-      phone: "+52 55 5555 1234",
-      lastAccess: "2025-09-10 09:20",
-      banca: "primer-piso"
-    },
-    {
-      id: 5,
-      name: "Fabiola Nené",
-      email: "fabiola.nene@empresa.com",
-      role: "Gestor de Carpetas",
-      avatar: "FN",
-      phone: "+52 55 6666 7777",
-      lastAccess: "2025-09-10 15:45",
-      banca: "segundo-piso"
-    }
-  ]);
+  // Progreso de la subida en curso: { clave, porcentaje }.
+  const [subida, setSubida] = useState(null);
 
-  // Estado para permisos de usuarios por carpeta
-  const [folderPermissions, setFolderPermissions] = useState({
-    1: { // Carpetas de Clientes
-      1: { canView: true, canEdit: true, canDelete: true, canPrint: true },
-      2: { canView: true, canEdit: true, canDelete: false, canPrint: true },
-      3: { canView: true, canEdit: false, canDelete: false, canPrint: true },
-      4: { canView: true, canEdit: true, canDelete: false, canPrint: true }
-    },
-    2: { // Documentos Internos
-      1: { canView: true, canEdit: true, canDelete: true, canPrint: true },
-      2: { canView: true, canEdit: false, canDelete: false, canPrint: true },
-      3: { canView: true, canEdit: false, canDelete: false, canPrint: false },
-      4: { canView: true, canEdit: true, canDelete: false, canPrint: true }
-    },
-    3: { // Proyectos Especiales
-      1: { canView: true, canEdit: true, canDelete: true, canPrint: true },
-      2: { canView: true, canEdit: true, canDelete: true, canPrint: true },
-      3: { canView: false, canEdit: false, canDelete: false, canPrint: false },
-      4: { canView: true, canEdit: false, canDelete: false, canPrint: true }
-    }
-  });
+  // Archivos que no pertenecen a ninguna carpeta (raíz del usuario).
+  const standaloneFiles = useMemo(
+    () => archivos.filter((archivo) => archivo.carpetaId === null || archivo.carpetaId === undefined),
+    [archivos]
+  );
 
-  // Datos de las carpetas con documentos más detallados
-  const [folders, setFolders] = useState([
-    {
-      id: 1,
-      name: "Carpetas de Clientes",
-      size: "25.5 MB",
-      color: "blue",
-      icon: FolderOpen,
-      documents: [
-        { 
-          id: 1,
-          name: "Acta Constitutiva", 
-          status: "missing", 
-          description: "Documento requerido pendiente",
-          icon: FileText,
-          color: "red",
-          fileUrl: null,
-          keywords: ["acta", "constitutiva", "constitucion"]
-        },
-        { 
-          id: 2,
-          name: "Poder Representante Legal", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: Shield,
-          color: "green",
-          fileUrl: "/documents/poder-representante.pdf",
-          keywords: ["poder", "representante", "legal"]
-        },
-        { 
-          id: 3,
-          name: "Registro Público Comercio", 
-          status: "missing", 
-          description: "Documento requerido pendiente",
-          icon: Building,
-          color: "red",
-          fileUrl: null,
-          keywords: ["registro", "publico", "comercio", "rpc"]
-        },
-        { 
-          id: 4,
-          name: "Cédula Identificación Fiscal", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: CreditCard,
-          color: "orange",
-          fileUrl: "/documents/cedula-fiscal.pdf",
-          keywords: ["cedula", "identificacion", "fiscal", "rfc"]
-        },
-        { 
-          id: 5,
-          name: "Comprobante Domicilio Fiscal", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: MapPin,
-          color: "green",
-          fileUrl: "/documents/comprobante-domicilio.pdf",
-          keywords: ["comprobante", "domicilio", "fiscal", "direccion"]
-        },
-        { 
-          id: 6,
-          name: "Identificación Oficial", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: Shield,
-          color: "blue",
-          fileUrl: "/documents/identificacion-oficial.pdf",
-          keywords: ["identificacion", "oficial", "ine", "pasaporte"]
-        },
-        { 
-          id: 7,
-          name: "Forma Migratoria", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: Plane,
-          color: "pink",
-          fileUrl: "/documents/forma-migratoria.pdf",
-          keywords: ["forma", "migratoria", "fm", "inmigracion"]
-        },
-        { 
-          id: 8,
-          name: "E-firma Razón Social", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: Shield,
-          color: "green",
-          fileUrl: "/documents/efirma-razon-social.pdf",
-          keywords: ["efirma", "firma", "razon", "social", "electronica"]
-        },
-        { 
-          id: 9,
-          name: "E-firma Representante", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: Users,
-          color: "orange",
-          fileUrl: "/documents/efirma-representante.pdf",
-          keywords: ["efirma", "firma", "representante", "electronica"]
-        }
-      ],
-      completedCount: 4,
-      totalCount: 9,
-      subfolders: []
-    },
-    {
-      id: 2,
-      name: "Documentos Internos",
-      size: "15.0 MB",
-      color: "blue",
-      icon: FolderOpen,
-      documents: [
-        { 
-          id: 1,
-          name: "Acta Constitutiva", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: FileText,
-          color: "green",
-          fileUrl: "/documents/acta-constitutiva.pdf",
-          keywords: ["acta", "constitutiva", "constitucion"]
-        },
-        { 
-          id: 2,
-          name: "Poder Representante Legal", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: Shield,
-          color: "green",
-          fileUrl: "/documents/poder-representante.pdf",
-          keywords: ["poder", "representante", "legal"]
-        },
-        { 
-          id: 3,
-          name: "Registro Público Comercio", 
-          status: "missing", 
-          description: "Documento requerido pendiente",
-          icon: Building,
-          color: "red",
-          fileUrl: null,
-          keywords: ["registro", "publico", "comercio", "rpc"]
-        }
-      ],
-      completedCount: 2,
-      totalCount: 3,
-      subfolders: []
-    },
-    {
-      id: 3,
-      name: "Proyectos Especiales",
-      size: "50.1 MB",
-      color: "blue",
-      icon: FolderOpen,
-      documents: [
-        { 
-          id: 1,
-          name: "Acta Constitutiva", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: FileText,
-          color: "green",
-          fileUrl: "/documents/acta-constitutiva.pdf",
-          keywords: ["acta", "constitutiva", "constitucion"]
-        },
-        { 
-          id: 2,
-          name: "Poder Representante Legal", 
-          status: "present", 
-          description: "Documento validado y almacenado",
-          icon: Shield,
-          color: "green",
-          fileUrl: "/documents/poder-representante.pdf",
-          keywords: ["poder", "representante", "legal"]
-        }
-      ],
-      completedCount: 1,
-      totalCount: 2,
-      subfolders: []
-    }
-  ]);
+  // ==================== RESUMEN DE LAS TARJETAS SUPERIORES ====================
+  const totalDocumentos = useMemo(() => contarDocumentos(folders), [folders]);
+  const totalCarpetas = useMemo(() => contarCarpetas(folders), [folders]);
+  const carpetasCompartidas = Object.keys(folderPermissions).length;
+  const almacenamientoGb = useMemo(() => {
+    const sumarBytes = (carpetas) =>
+      carpetas.reduce(
+        (total, carpeta) => total + (Number(carpeta.tamano) || 0) + sumarBytes(carpeta.subfolders || []),
+        0
+      );
+    return (sumarBytes(folders) / (1024 * 1024 * 1024)).toFixed(1);
+  }, [folders]);
 
-  // ==================== ESTADOS PARA SUBCARPETAS ====================
-  const [selectedSubfolder, setSelectedSubfolder] = useState(null);
-  const [showSubfolderModal, setShowSubfolderModal] = useState(false);
-  const [uploadedFilesSubfolder, setUploadedFilesSubfolder] = useState({});
-  const [textFieldValuesSubfolder, setTextFieldValuesSubfolder] = useState({});
+  const documentosPorTipo = (tipoPersona) => requeridos[tipoPersona] || [];
+
+  // Funciones para calcular estadísticas dinámicas (con datos de la API)
+  const calculateTotalFiles = () => totalDocumentos;
+
+  const calculateSharedFolders = () => carpetasCompartidas;
+
+  const calculateStorageUsed = () => almacenamientoGb;
+
+  // Función para guardar campos de texto (correo y teléfono)
+  const handleSaveTextFields = () => {
+    if (!selectedFolder) return;
+
+    const pendientes = selectedFolder.documents.filter((doc) => {
+      if (doc.type !== 'text') return false;
+      const borrador = textFieldValues[`${selectedFolder.id}-${doc.id}`] ?? doc.valorTexto ?? '';
+      return borrador.trim() && borrador.trim() !== (doc.valorTexto || '');
+    });
+
+    if (pendientes.length === 0) {
+      toast('No hay datos nuevos por guardar', { icon: 'ℹ️' });
+      return;
+    }
+
+    pendientes.forEach((doc) => {
+      const valorTexto = textFieldValues[`${selectedFolder.id}-${doc.id}`] ?? '';
+      guardarTexto.mutate(
+        {
+          carpetaId: selectedFolder.id,
+          requeridoId: doc.requeridoId,
+          documentoId: doc.documentoId,
+          valorTexto,
+        },
+        {
+          onSuccess: () => toast.success(`Datos de "${doc.name}" guardados`),
+          onError: (e) => toast.error(e.message || 'No se pudieron guardar los datos'),
+        }
+      );
+    });
+  };
 
   // Función para abrir modal de permisos
   const openPermissionsModal = (folder) => {
-    setSelectedFolderForPermissions(folder);
+    setSelectedFolderForPermissionsId(folder.id);
+    const existentes = folderPermissions[folder.id] || {};
+    const borrador = {};
+    users.forEach((user) => {
+      borrador[user.id] = { ...PERMISOS_VACIOS, ...(existentes[user.id] || {}) };
+    });
+    setPermisosBorrador(borrador);
     setShowPermissionsModal(true);
   };
 
   // Función para cerrar modal de permisos
   const closePermissionsModal = () => {
     setShowPermissionsModal(false);
-    setSelectedFolderForPermissions(null);
+    setSelectedFolderForPermissionsId(null);
+    setPermisosBorrador({});
   };
 
   // Función para abrir modal de progreso
   const openProgressModal = (folder) => {
-    setSelectedFolderForProgress(folder);
+    setSelectedFolderForProgressId(folder.id);
     setShowProgressModal(true);
   };
 
   // Función para cerrar modal de progreso
   const closeProgressModal = () => {
     setShowProgressModal(false);
-    setSelectedFolderForProgress(null);
+    setSelectedFolderForProgressId(null);
   };
 
   // Función para calcular el porcentaje de progreso
@@ -912,359 +1099,85 @@ const TramitesNotariales = () => {
     return Math.round((completed / folder.documents.length) * 100);
   };
 
-  // Estructura de documentos para Persona Moral (9 documentos)
-  const getDocumentosPersonaMoral = () => {
-    return [
-      { 
-        id: 1,
-        name: "Acta Constitutiva", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: FileText,
-        color: "red",
-        fileUrl: null,
-        keywords: ["acta", "constitutiva", "constitucion"]
-      },
-      { 
-        id: 2,
-        name: "Poder Representante Legal", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: Shield,
-        color: "red",
-        fileUrl: null,
-        keywords: ["poder", "representante", "legal"]
-      },
-      { 
-        id: 3,
-        name: "Registro Público Comercio", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: Building,
-        color: "red",
-        fileUrl: null,
-        keywords: ["registro", "publico", "comercio", "rpc"]
-      },
-      { 
-        id: 4,
-        name: "Cédula Identificación Fiscal", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: CreditCard,
-        color: "red",
-        fileUrl: null,
-        keywords: ["cedula", "identificacion", "fiscal", "rfc"]
-      },
-      { 
-        id: 5,
-        name: "Comprobante Domicilio Fiscal", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: MapPin,
-        color: "red",
-        fileUrl: null,
-        keywords: ["comprobante", "domicilio", "fiscal", "direccion"]
-      },
-      { 
-        id: 6,
-        name: "Identificación Oficial", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: Shield,
-        color: "red",
-        fileUrl: null,
-        keywords: ["identificacion", "oficial", "ine", "pasaporte"]
-      },
-      { 
-        id: 7,
-        name: "Forma Migratoria", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: Plane,
-        color: "red",
-        fileUrl: null,
-        keywords: ["forma", "migratoria", "fm", "inmigracion"]
-      },
-      { 
-        id: 8,
-        name: "E-firma Razón Social", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: Shield,
-        color: "red",
-        fileUrl: null,
-        keywords: ["efirma", "firma", "razon", "social", "electronica"]
-      },
-      { 
-        id: 9,
-        name: "E-firma Representante", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: Users,
-        color: "red",
-        fileUrl: null,
-        keywords: ["efirma", "firma", "representante", "electronica"]
-      }
-    ];
-  };
-
-  // Estructura de documentos para Persona Física (5 documentos)
-  const getDocumentosPersonaFisica = () => {
-    return [
-      { 
-        id: 1,
-        name: "INE, Pasaporte o Licencia", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: CreditCard,
-        color: "red",
-        fileUrl: null,
-        type: "file",
-        keywords: ["ine", "pasaporte", "licencia", "identificacion"]
-      },
-      { 
-        id: 2,
-        name: "Comprobante de Domicilio", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: MapPin,
-        color: "red",
-        fileUrl: null,
-        type: "file",
-        keywords: ["comprobante", "domicilio", "direccion", "recibo"]
-      },
-      { 
-        id: 3,
-        name: "Constancia de Situacion Fiscal", 
-        status: "missing", 
-        description: "Documento requerido pendiente",
-        icon: FileText,
-        color: "red",
-        fileUrl: null,
-        type: "file",
-        keywords: ["constancia", "situacion", "fiscal", "sat", "rfc"]
-      },
-      { 
-        id: 4,
-        name: "Correo Electronico", 
-        status: "missing", 
-        description: "Ingresa tu correo electronico",
-        icon: Mail,
-        color: "red",
-        value: "",
-        type: "text",
-        keywords: ["correo", "email", "electronico"]
-      },
-      { 
-        id: 5,
-        name: "Telefono de Contacto", 
-        status: "missing", 
-        description: "Ingresa tu numero de telefono",
-        icon: Phone,
-        color: "red",
-        value: "",
-        type: "text",
-        keywords: ["telefono", "contacto", "numero"]
-      }
-    ];
-  };
-
-  // Función para obtener documentos según el tipo de persona
-  const getDocumentosPorTipo = (tipoPersona) => {
-    return tipoPersona === 'moral' 
-      ? getDocumentosPersonaMoral() 
-      : getDocumentosPersonaFisica();
-  };
-
   const openSubfolder = (subfolder, parentFolder) => {
-    setSelectedSubfolder(subfolder);
+    setSelectedSubfolderId(subfolder.id);
     setCurrentFolderId(parentFolder.id);
     setCurrentView('subfolder-detail');
   };
 
   const goBackFromSubfolder = () => {
-    // Volver a la vista de subcarpetas
-    setSelectedSubfolder(null);
+    // Volver a la vista de subcarpetas (los datos se recalculan desde la API)
+    setSelectedSubfolderId(null);
     setCurrentView('folder-detail');
-    // Mantener selectedFolder para mostrar las subcarpetas
-    // Refrescar selectedFolder desde folders para asegurar que tiene las subcarpetas actualizadas
-    if (selectedFolder && currentFolderId) {
-      const updatedFolder = folders.find(f => f.id === currentFolderId);
-      if (updatedFolder) {
-        setSelectedFolder(updatedFolder);
-      }
-    }
   };
   // ==================== FUNCIÓN PARA OBTENER LA CARPETA ACTUAL ====================
-  const getCurrentFolder = () => {
-    if (currentFolderId === null) return null;
-    
-    let folder = folders.find(f => f.id === currentFolderId);
-    if (folder) return folder;
-    
-    // Si no está en el nivel raíz, buscar en subcarpetas
-    for (let mainFolder of folders) {
-      folder = findFolderInSubfolders(mainFolder, currentFolderId);
-      if (folder) return folder;
-    }
-    return null;
-  };
-
-  // ==================== FUNCIÓN RECURSIVA PARA BUSCAR CARPETA EN SUBCARPETAS ====================
-  const findFolderInSubfolders = (folder, folderId) => {
-    if (folder.id === folderId) return folder;
-    
-    if (folder.subfolders && folder.subfolders.length > 0) {
-      for (let subfolder of folder.subfolders) {
-        const found = findFolderInSubfolders(subfolder, folderId);
-        if (found) return found;
-      }
-    }
-    return null;
-  };
-
-  // ==================== FUNCIÓN RECURSIVA PARA AGREGAR SUBCARPETA ====================
-  const addSubfolderRecursively = (folder, targetFolderId, newFolder) => {
-    if (folder.id === targetFolderId) {
-      return {
-        ...folder,
-        subfolders: [...(folder.subfolders || []), newFolder]
-      };
-    }
-    
-    if (folder.subfolders && folder.subfolders.length > 0) {
-      return {
-        ...folder,
-        subfolders: folder.subfolders.map(subfolder => 
-          addSubfolderRecursively(subfolder, targetFolderId, newFolder)
-        )
-      };
-    }
-    
-    return folder;
-  };
-
-  // ==================== FUNCIÓN PARA NAVEGAR A UNA CARPETA ====================
-  const navigateToFolder = (folderId) => {
-    setCurrentFolderId(folderId);
-    setFolderPath([...folderPath, folderId]);
-    setSelectedItems([]);
-  };
-
-  // ==================== FUNCIÓN PARA VOLVER A LA CARPETA ANTERIOR ====================
-  const goBackFolder = () => {
-    if (folderPath.length > 0) {
-      const newPath = folderPath.slice(0, -1);
-      setFolderPath(newPath);
-      setCurrentFolderId(newPath.length > 0 ? newPath[newPath.length - 1] : null);
-    }
-  };
-
-  // ==================== FUNCIÓN PARA IR A LA RAÍZ ====================
-  const goToRoot = () => {
-    setFolderPath([]);
-    setCurrentFolderId(null);
-  };
-
-  // ==================== FUNCIÓN PARA OBTENER NOMBRE DE CARPETA PRINCIPAL ====================
-  const getParentFolderName = () => {
-    if (folderPath.length === 0) return null;
-    
-    // El primer elemento en folderPath es la carpeta principal
-    const parentFolderId = folderPath[0];
-    const parentFolder = folders.find(f => f.id === parentFolderId);
-    return parentFolder?.name || null;
-  };
+  const getCurrentFolder = () => buscarCarpeta(folders, currentFolderId);
 
   // ==================== FUNCIÓN PARA OBTENER CARPETAS ACTUALES ====================
   const getCurrentFolders = () => {
     if (currentFolderId === null) {
       return folders; // Retornar carpetas principales
     }
-    
+
     const currentFolder = getCurrentFolder();
     return currentFolder?.subfolders || [];
   };
 
-    // Función para crear nueva carpeta
   // ==================== CREAR CARPETA PRINCIPAL (SOLO NOMBRE) ====================
   const handleCreateMainFolder = () => {
     if (!newMainFolderData.name.trim()) {
-      alert("Por favor ingrese un nombre para la carpeta");
+      toast.error("Por favor ingrese un nombre para la carpeta");
       return;
     }
-    
-    // Las carpetas principales NO tienen tipo de persona
-    const newFolder = {
-      id: folders.length + 1,
-      name: newMainFolderData.name,
-      size: "0 MB",
-      color: "blue",
-      icon: FolderOpen,
-      documents: [],
-      subfolders: [],
-      tipoPersona: null, // SIN tipo de persona
-      completedCount: 0,
-      totalCount: 0
-    };
-    
-    setFolders([...folders, newFolder]);
-    setNewMainFolderData({ name: "" });
-    setShowCreateMainFolderModal(false);
-    
-    logActivity(
-      "Nueva carpeta creada",
-      `Se creó la carpeta principal "${newMainFolderData.name}"`
+
+    crearCarpeta.mutate(
+      {
+        nombre: newMainFolderData.name.trim(),
+        // Las carpetas principales NO tienen tipo de persona
+        carpetaPadreId: currentFolderId ?? null,
+        tipoPersona: null,
+      },
+      {
+        onSuccess: () => {
+          toast.success('Carpeta creada');
+          setNewMainFolderData({ name: "" });
+          setShowCreateMainFolderModal(false);
+        },
+        onError: (e) => toast.error(e.message || 'No se pudo crear la carpeta'),
+      }
     );
   };
 
   // ==================== CREAR SUBCARPETA (CON TIPO DE PERSONA) ====================
   const handleCreateSubfolder = () => {
     if (!newSubfolderData.name.trim()) {
-      alert("Por favor ingrese un nombre para la subcarpeta");
+      toast.error("Por favor ingrese un nombre para la subcarpeta");
       return;
     }
-    
-    const documentos = getDocumentosPorTipo(newSubfolderData.tipoPersona);
-    const totalDocumentos = documentos.length;
-    
-    const newFolder = {
-      id: Date.now(), // Usar timestamp para IDs únicos
-      name: newSubfolderData.name,
-      size: "0 MB",
-      color: "blue",
-      icon: FolderOpen,
-      documents: documentos,
-      subfolders: [],
-      tipoPersona: newSubfolderData.tipoPersona, // CON tipo de persona
-      completedCount: 0,
-      totalCount: totalDocumentos
-    };
-    
-    // Agregar la subcarpeta a la carpeta actual
-    setFolders(prevFolders => {
-      const updatedFolders = prevFolders.map(folder => 
-        addSubfolderRecursively(folder, currentFolderId, newFolder)
-      );
-      
-      // Actualizar selectedFolder con la nueva subcarpeta agregada
-      if (selectedFolder && selectedFolder.id === currentFolderId) {
-        const updatedFolder = updatedFolders.find(f => f.id === currentFolderId);
-        if (updatedFolder) {
-          setSelectedFolder(updatedFolder);
-        }
+    if (currentFolderId === null) {
+      toast.error('Seleccione una carpeta antes de crear una subcarpeta');
+      return;
+    }
+
+    const totalDocumentosRequeridos = documentosPorTipo(newSubfolderData.tipoPersona).length;
+
+    crearCarpeta.mutate(
+      {
+        nombre: newSubfolderData.name.trim(),
+        carpetaPadreId: currentFolderId,
+        tipoPersona: newSubfolderData.tipoPersona,
+      },
+      {
+        onSuccess: () => {
+          toast.success(
+            `Subcarpeta creada (${totalDocumentosRequeridos} documentos requeridos)`
+          );
+          setNewSubfolderData({ name: "", tipoPersona: TIPO_PERSONA_MORAL });
+          setShowCreateSubfolderModal(false);
+          setShowSubfolderModal(false);
+        },
+        onError: (e) => toast.error(e.message || 'No se pudo crear la subcarpeta'),
       }
-      
-      return updatedFolders;
-    });
-    
-    setNewSubfolderData({ name: "", tipoPersona: "moral" });
-    setShowCreateSubfolderModal(false);
-    
-    const tipoTexto = newSubfolderData.tipoPersona === "moral" ? "Persona Moral" : "Persona Física";
-    logActivity(
-      "Nueva subcarpeta creada",
-      `Se creó la subcarpeta "${newSubfolderData.name}" (${tipoTexto}) con ${totalDocumentos} documentos requeridos`
     );
   };
 
@@ -1277,126 +1190,136 @@ const TramitesNotariales = () => {
       setShowCreateMainFolderModal(true);
     } else if (currentView === 'documents-cards') {
       // Si estamos en vista de documentos, NO permitir crear más carpetas
-      // Mostrar mensaje o no hacer nada
       return;
     } else {
       // Estamos dentro de una carpeta principal, mostrar modal con tipo de persona
       setShowCreateSubfolderModal(true);
     }
   };
-  
-  // Función para agregar nuevo usuario
+
+  // Usuarios del directorio que coinciden con la búsqueda del modal de permisos.
+  const usuariosDirectorio = useMemo(() => {
+    const termino = normalizarTexto(newUserData.busqueda);
+    if (!termino) return users;
+    return users.filter((user) =>
+      normalizarTexto(`${user.name} ${user.email} ${user.nombreUsuario}`).includes(termino)
+    );
+  }, [users, newUserData.busqueda]);
+
+  // Función para compartir la carpeta con un usuario del directorio
   const handleAddUser = () => {
-    if (!newUserData.name.trim() || !newUserData.email.trim()) {
-      alert('Por favor complete los campos requeridos');
+    if (!selectedFolderForPermissions) return;
+    if (!newUserData.usuarioId) {
+      toast.error('Seleccione un usuario del directorio');
       return;
     }
-    
-    const newUser = {
-      id: users.length + 1,
-      name: newUserData.name,
-      email: newUserData.email,
-      role: 'Usuario', // Rol genérico ya que los permisos se manejan individualmente
-      avatar: newUserData.name.split(' ').map(n => n[0]).join('').toUpperCase(),
-      phone: newUserData.phone,
-      lastAccess: new Date().toISOString().split('T')[0] + ' ' + new Date().toTimeString().split(' ')[0].substring(0, 5)
-    };
-    
-    users.push(newUser);
-    
-    // Agregar permisos seleccionados para el nuevo usuario
-    if (selectedFolderForPermissions) {
-      setFolderPermissions(prev => ({
-        ...prev,
-        [selectedFolderForPermissions.id]: {
-          ...prev[selectedFolderForPermissions.id],
-          [newUser.id]: {
-            canView: newUserData.permissions.canView,
-            canEdit: newUserData.permissions.canEdit,
-            canDelete: newUserData.permissions.canDelete,
-            canPrint: newUserData.permissions.canPrint
-          }
-        }
-      }));
+
+    const nivel = permisoDesdeFlags(newUserData.permissions);
+    if (!nivel) {
+      toast.error('Seleccione al menos un permiso');
+      return;
     }
-    
-    setNewUserData({ 
-      name: '', 
-      email: '', 
-      phone: '',
-      permissions: {
-        canView: false,
-        canEdit: false,
-        canDelete: false,
-        canPrint: false
+
+    compartirCarpeta.mutate(
+      {
+        tipoRecurso: 'carpeta',
+        recursoId: selectedFolderForPermissions.id,
+        usuarioDestinoId: newUserData.usuarioId,
+        permiso: nivel,
+      },
+      {
+        onSuccess: () => {
+          toast.success('Permiso otorgado');
+          setNewUserData({ usuarioId: null, busqueda: '', permissions: { ...PERMISOS_VACIOS } });
+          setShowAddUserModal(false);
+        },
+        onError: (e) => toast.error(e.message || 'No se pudo compartir la carpeta'),
       }
-    });
-    setShowAddUserModal(false);
-    
-    // Registrar actividad
-    const permsList = [];
-    if (newUserData.permissions.canView) permsList.push('Ver');
-    if (newUserData.permissions.canEdit) permsList.push('Modificar');
-    if (newUserData.permissions.canDelete) permsList.push('Eliminar');
-    if (newUserData.permissions.canPrint) permsList.push('Imprimir');
-    
-    logActivity(
-      'Usuario agregado',
-      `Se agregó a ${newUser.name} con permisos: ${permsList.join(', ')} en la carpeta "${selectedFolderForPermissions.name}"`
     );
   };
 
-  // Función para actualizar permisos
+  // Función para actualizar permisos (borrador local; se guardan con la API)
   const updatePermission = (userId, permission, value) => {
-    if (!selectedFolderForPermissions) return;
-    
-    const user = users.find(u => u.id === userId);
-    const permissionNames = {
-      canView: 'Ver',
-      canEdit: 'Modificar',
-      canDelete: 'Eliminar',
-      canPrint: 'Imprimir'
-    };
-    
-    setFolderPermissions(prev => ({
+    setPermisosBorrador((prev) => ({
       ...prev,
-      [selectedFolderForPermissions.id]: {
-        ...prev[selectedFolderForPermissions.id],
-        [userId]: {
-          ...prev[selectedFolderForPermissions.id]?.[userId],
-          [permission]: value
-        }
-      }
+      [userId]: { ...(prev[userId] || PERMISOS_VACIOS), [permission]: value },
     }));
-    
-    // Registrar actividad
-    if (user) {
-      logActivity(
-        'Permiso modificado',
-        `Se ${value ? 'otorgó' : 'revocó'} el permiso "${permissionNames[permission]}" a ${user.name} en la carpeta "${selectedFolderForPermissions.name}"`
-      );
+  };
+
+  // Envía al backend las diferencias entre el borrador y lo guardado.
+  const guardarPermisos = () => {
+    if (!selectedFolderForPermissions) return;
+
+    const carpetaId = selectedFolderForPermissions.id;
+    const cambios = [];
+
+    users.forEach((user) => {
+      const borrador = permisosBorrador[user.id] || PERMISOS_VACIOS;
+      const actual = folderPermissions[carpetaId]?.[user.id];
+      const nivel = permisoDesdeFlags(borrador);
+      const nivelActual = permisoDesdeFlags(actual);
+      if (nivel === nivelActual) return;
+
+      if (!nivel && actual?.comparticionId) {
+        cambios.push({ tipo: 'revocar', id: actual.comparticionId });
+      } else if (nivel && actual?.comparticionId) {
+        cambios.push({ tipo: 'actualizar', id: actual.comparticionId, permiso: nivel });
+      } else if (nivel) {
+        cambios.push({ tipo: 'crear', usuarioId: user.id, permiso: nivel });
+      }
+    });
+
+    if (cambios.length === 0) {
+      toast('No hay cambios de permisos', { icon: 'ℹ️' });
+      closePermissionsModal();
+      return;
     }
+
+    const opciones = {
+      onError: (e) => toast.error(e.message || 'No se pudo guardar el permiso'),
+    };
+
+    cambios.forEach((cambio) => {
+      if (cambio.tipo === 'revocar') {
+        revocarComparticion.mutate(cambio.id, opciones);
+      } else if (cambio.tipo === 'actualizar') {
+        actualizarComparticion.mutate({ id: cambio.id, permiso: cambio.permiso }, opciones);
+      } else {
+        compartirCarpeta.mutate(
+          {
+            tipoRecurso: 'carpeta',
+            recursoId: carpetaId,
+            usuarioDestinoId: cambio.usuarioId,
+            permiso: cambio.permiso,
+          },
+          opciones
+        );
+      }
+    });
+
+    toast.success('Permisos actualizados');
+    closePermissionsModal();
   };
 
   // Función para enviar notificación de permisos
   const sendPermissionNotification = (user, folder) => {
-    alert(`Notificación enviada a ${user.name} sobre cambios de permisos en "${folder.name}"`);
+    toast.success(`Notificación enviada a ${user.name} sobre "${folder.name}"`);
   };
 
   // Función para encontrar el documento más apropiado para un archivo
-  const findBestMatchDocument = (fileName, documents) => {
-    const fileNameLower = fileName.toLowerCase();
+  const findBestMatchDocument = (fileName, documents = []) => {
+    const fileNameLower = normalizarTexto(fileName);
     let bestMatch = null;
     let bestScore = 0;
 
     documents.forEach(doc => {
       let score = 0;
-      doc.keywords.forEach(keyword => {
-        if (fileNameLower.includes(keyword.toLowerCase())) {
+      (doc.keywords || []).forEach(keyword => {
+        if (fileNameLower.includes(normalizarTexto(keyword))) {
           score += keyword.length; // Palabras más largas tienen más peso
         }
       });
-      
+
       if (score > bestScore) {
         bestScore = score;
         bestMatch = doc;
@@ -1406,153 +1329,103 @@ const TramitesNotariales = () => {
     return bestMatch;
   };
 
-  // Función para filtrar carpetas basado en el término de búsqueda
-  const filteredFolders = useMemo(() => {
-    if (!searchTerm.trim()) {
-      return folders;
-    }
-
-    const searchLower = searchTerm.toLowerCase();
-    
-    return folders.filter(folder => {
-      // Buscar en el nombre de la carpeta
-      const folderNameMatch = folder.name.toLowerCase().includes(searchLower);
-      
-      // Buscar en los documentos de la carpeta
-      const documentMatch = folder.documents.some(doc => 
-        doc.name.toLowerCase().includes(searchLower)
-      );
-      
-      return folderNameMatch || documentMatch;
-    }).map(folder => {
-      // Si hay coincidencia en documentos, filtrar solo los documentos que coinciden
-      if (!folder.name.toLowerCase().includes(searchLower)) {
-        return {
-          ...folder,
-          documents: folder.documents.filter(doc => 
-            doc.name.toLowerCase().includes(searchLower)
-          )
-        };
-      }
-      return folder;
-    });
-  }, [searchTerm, folders]);
-
-  const getFolderColor = (color) => {
-    const colors = {
-      blue: "text-blue-500",
-      green: "text-green-500",
-      purple: "text-purple-500"
-    };
-    return colors[color] || "text-gray-500";
-  };
-
-  const getStatusIcon = (status) => {
-    switch (status) {
-      case 'present':
-        return <div className="w-2 h-2 bg-green-500 rounded-full"></div>;
-      case 'pending':
-        return <div className="w-2 h-2 bg-orange-500 rounded-full"></div>;
-      case 'missing':
-        return <div className="w-2 h-2 bg-red-500 rounded-full"></div>;
-      default:
-        return <div className="w-2 h-2 bg-gray-300 rounded-full"></div>;
-    }
-  };
-  // Función para subir archivo
-  const handleUploadFile = () => {
-    uploadFileInputRef.current?.click();
-  };
-
+  // Función para subir archivos sueltos (raíz o carpeta actual)
   const handleFileUpload = (event) => {
-    const files = Array.from(event.target.files);
-    if (files.length > 0) {
-      files.forEach(file => {
-        logActivity(
-          'Archivo subido',
-          `Se subió el archivo "${file.name}" (${(file.size / 1024).toFixed(2)} KB)`
-        );
-      });
-      alert(`${files.length} archivo(s) subido(s) correctamente`);
-      event.target.value = ''; // Reset input
-    }
+    const files = Array.from(event.target.files || []);
+    if (files.length === 0) return;
+
+    setSubida({ clave: 'lote', porcentaje: 0 });
+    subirArchivos.mutate(
+      {
+        lista: files,
+        carpetaId: currentFolderId,
+        onProgress: (porcentaje) => setSubida({ clave: 'lote', porcentaje }),
+      },
+      {
+        onSuccess: () => {
+          toast.success(`${files.length} archivo(s) subido(s)`);
+          setSubida(null);
+        },
+        onError: (e) => {
+          toast.error(e.message || 'No se pudieron subir los archivos');
+          setSubida(null);
+        },
+      }
+    );
+    event.target.value = ''; // Reset input
   };
-  
+
   // Funciones para archivos sueltos
   const handleStandaloneFileSelect = (event) => {
-    const files = Array.from(event.target.files);
-    processStandaloneFiles(files);
+    handleFileUpload(event);
   };
-  
-  // Función para formatear tamaño de archivo
-  const formatFileSize = (bytes) => {
-    if (bytes < 1024) return bytes + ' B';
-    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + ' KB';
-    return (bytes / (1024 * 1024)).toFixed(1) + ' MB';
-  };
-  
-  const processStandaloneFiles = (files) => {
-    const newFiles = files.map((file, index) => {
-      return {
-        id: `standalone-${Date.now()}-${index}`,
-        name: file.name,
-        size: formatFileSize(file.size),
-        type: file.type,
-        modified: new Date().toLocaleString('es-ES'),
-        fileURL: URL.createObjectURL(file),
-        file: file // Guardar el objeto File original para poder leerlo
-      };
-    });
-    
-    setStandaloneFiles([...standaloneFiles, ...newFiles]);
-    logActivity(
-      'Archivos subidos',
-      `Se subieron ${newFiles.length} archivo(s) suelto(s)`
-    );
-  };
-  
+
   const handleViewStandaloneFile = async (file) => {
-    setSelectedStandaloneFile(file);
+    setSelectedStandaloneFile({ ...file, fileURL: null });
     setShowStandalonePreviewModal(true);
     setDocumentContent(null);
     setIsLoadingContent(true);
-    
-    const fileInfo = getFileType(file);
-    
+
     try {
-      // Cargar contenido de Word
-      if (fileInfo.type === 'word' && file.file) {
-        const arrayBuffer = await file.file.arrayBuffer();
+      // El binario se descarga a través de la API (la ACL se aplica al contenido).
+      const { blob, nombre, tipo } = await archivosService.descargar(file.id);
+      const url = URL.createObjectURL(blob);
+      const fileInfo = getFileType({ name: nombre || file.name, type: tipo || '' });
+
+      if (fileInfo.type === 'word') {
+        const arrayBuffer = await blob.arrayBuffer();
         const result = await mammoth.convertToHtml({ arrayBuffer });
         setDocumentContent({ type: 'word', html: result.value });
-      }
-      // Cargar contenido de Excel
-      else if (fileInfo.type === 'excel' && file.file) {
-        const arrayBuffer = await file.file.arrayBuffer();
+      } else if (fileInfo.type === 'excel') {
+        const arrayBuffer = await blob.arrayBuffer();
         const workbook = XLSX.read(arrayBuffer, { type: 'array' });
         const firstSheetName = workbook.SheetNames[0];
         const worksheet = workbook.Sheets[firstSheetName];
         const htmlTable = XLSX.utils.sheet_to_html(worksheet);
         setDocumentContent({ type: 'excel', html: htmlTable, sheetNames: workbook.SheetNames });
       }
-    } catch (error) {
-      console.error('Error al cargar contenido del documento:', error);
-      setDocumentContent({ type: 'error', message: 'No se pudo cargar el contenido del documento' });
+
+      setSelectedStandaloneFile((prev) =>
+        prev ? { ...prev, fileURL: url, name: nombre || prev.name } : prev
+      );
+    } catch (e) {
+      setDocumentContent({
+        type: 'error',
+        message: e.message || 'No se pudo cargar el contenido del documento',
+      });
     } finally {
       setIsLoadingContent(false);
     }
   };
-  
-  const handleDeleteStandaloneFile = (fileId) => {
-    setStandaloneFiles(standaloneFiles.filter(f => f.id !== fileId));
-    logActivity('Archivo eliminado', 'Se eliminó un archivo suelto');
+
+  const closeStandalonePreview = () => {
+    if (selectedStandaloneFile?.fileURL) URL.revokeObjectURL(selectedStandaloneFile.fileURL);
+    setShowStandalonePreviewModal(false);
+    setSelectedStandaloneFile(null);
+    setDocumentContent(null);
   };
-  
+
+  const handleDownloadStandaloneFile = async (file) => {
+    try {
+      const { blob, nombre } = await archivosService.descargar(file.id);
+      guardarBlob(blob, nombre || file.name);
+    } catch (e) {
+      toast.error(e.message || 'No se pudo descargar el archivo');
+    }
+  };
+
+  const handleDeleteStandaloneFile = (fileId) => {
+    eliminarArchivo.mutate(fileId, {
+      onSuccess: () => toast.success('Archivo eliminado'),
+      onError: (e) => toast.error(e.message || 'No se pudo eliminar el archivo'),
+    });
+  };
+
   // Función para detectar tipo de archivo
   const getFileType = (file) => {
-    const fileName = file.name.toLowerCase();
-    const mimeType = file.type.toLowerCase();
-    
+    const fileName = (file.name || '').toLowerCase();
+    const mimeType = (file.type || '').toLowerCase();
+
     // Excel
     if (fileName.match(/\.(xlsx|xls)$/) || mimeType.includes('spreadsheet')) {
       return {
@@ -1565,7 +1438,7 @@ const TramitesNotariales = () => {
         canEdit: false
       };
     }
-    
+
     // Word
     if (fileName.match(/\.(docx|doc)$/) || mimeType.includes('document')) {
       return {
@@ -1578,7 +1451,7 @@ const TramitesNotariales = () => {
         canEdit: false
       };
     }
-    
+
     // PowerPoint
     if (fileName.match(/\.(pptx|ppt)$/) || mimeType.includes('presentation')) {
       return {
@@ -1591,7 +1464,7 @@ const TramitesNotariales = () => {
         canEdit: false
       };
     }
-    
+
     // PDF
     if (fileName.match(/\.pdf$/) || mimeType.includes('pdf')) {
       return {
@@ -1604,7 +1477,7 @@ const TramitesNotariales = () => {
         canEdit: false
       };
     }
-    
+
     // Imágenes
     if (fileName.match(/\.(png|jpg|jpeg|gif|webp|svg)$/) || mimeType.includes('image')) {
       return {
@@ -1617,7 +1490,7 @@ const TramitesNotariales = () => {
         canEdit: false
       };
     }
-    
+
     // Texto
     if (fileName.match(/\.(txt|md|csv)$/) || mimeType.includes('text')) {
       return {
@@ -1630,7 +1503,7 @@ const TramitesNotariales = () => {
         canEdit: false
       };
     }
-    
+
     // Otros
     return {
       type: 'other',
@@ -1646,16 +1519,20 @@ const TramitesNotariales = () => {
   // Función para ordenar carpetas
   const getSortedFolders = (foldersToSort) => {
     const sorted = [...foldersToSort];
-    
+
     switch (sortBy) {
       case 'name-asc':
-        return sorted.sort((a, b) => a.name.localeCompare(b.name));
+        return sorted.sort((a, b) =>
+          (a.name || a.nombre || '').localeCompare(b.name || b.nombre || '')
+        );
       case 'name-desc':
-        return sorted.sort((a, b) => b.name.localeCompare(a.name));
+        return sorted.sort((a, b) =>
+          (b.name || b.nombre || '').localeCompare(a.name || a.nombre || '')
+        );
       case 'date-asc':
-        return sorted.sort((a, b) => (a.date || 0) - (b.date || 0));
+        return sorted.sort((a, b) => (a.fechaOrden || 0) - (b.fechaOrden || 0));
       case 'date-desc':
-        return sorted.sort((a, b) => (b.date || 0) - (a.date || 0));
+        return sorted.sort((a, b) => (b.fechaOrden || 0) - (a.fechaOrden || 0));
       default:
         return sorted;
     }
@@ -1663,161 +1540,148 @@ const TramitesNotariales = () => {
 
   // Función para seleccionar/deseleccionar item
   const toggleSelectItem = (itemId) => {
-    setSelectedItems(prev => 
-      prev.includes(itemId) 
+    setSelectedItems(prev =>
+      prev.includes(itemId)
         ? prev.filter(id => id !== itemId)
         : [...prev, itemId]
     );
   };
 
-  // Función para cortar
-  const handleCut = () => {
-    if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para cortar');
-      return;
-    }
-    setClipboard({ items: selectedItems, action: 'cut' });
-    logActivity('Cortar', `${selectedItems.length} elemento(s) cortado(s)`);
-  };
-
-  // Función para copiar (copia carpetas completas con contenido)
+  // Función para copiar (carpetas y archivos seleccionados)
   const handleCopy = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para copiar');
+      toast.error('Selecciona al menos un elemento para copiar');
       return;
     }
-    
-    // Copiar carpetas completas con su contenido
-    const itemsToCopy = selectedItems.map(itemId => {
-      const folder = folders.find(f => f.id === itemId);
-      if (folder) {
-        // Copiar carpeta con todos sus documentos
-        return {
-          ...folder,
-          documents: folder.documents || []
-        };
-      }
-      // Si es un archivo individual
-      return { id: itemId, name: itemId };
-    });
-    
-    setClipboard({ items: itemsToCopy, action: 'copy' });
-    logActivity('Copiar', `${selectedItems.length} elemento(s) copiado(s) con su contenido`);
-    alert(`${selectedItems.length} elemento(s) copiado(s)`);
+
+    const carpetas = selectedItems
+      .map((itemId) => folders.find((f) => f.id === itemId))
+      .filter(Boolean)
+      .map((folder) => ({ ...folder, nombreCopia: getIncrementalName(folder.name) }));
+
+    const archivosACopiar = selectedItems
+      .map((itemId) => standaloneFiles.find((archivo) => archivo.id === itemId))
+      .filter(Boolean)
+      .map((archivo) => ({ ...archivo, nombreCopia: getIncrementalName(archivo.name) }));
+
+    setClipboard({ items: [...carpetas, ...archivosACopiar], action: 'copy' });
+    toast.success(`${carpetas.length + archivosACopiar.length} elemento(s) listo(s) para pegar`);
   };
 
   // Función auxiliar para generar nombre incremental
   const getIncrementalName = (baseName) => {
     // Verificar si ya existe el nombre base
     const existingNames = folders.map(f => f.name);
-    
+
     if (!existingNames.includes(baseName)) {
       return baseName;
     }
-    
+
     // Buscar el siguiente número disponible
     let counter = 1;
     let newName = `${baseName} (${counter})`;
-    
+
     while (existingNames.includes(newName)) {
       counter++;
       newName = `${baseName} (${counter})`;
     }
-    
+
     return newName;
   };
 
-  // Función para pegar (crea copias con nombres incrementales)
+  // Función para pegar: crea las carpetas (y sus documentos) y copia los archivos.
   const handlePaste = () => {
     if (clipboard.items.length === 0) {
-      alert('No hay elementos en el portapapeles');
+      toast.error('No hay elementos en el portapapeles');
       return;
     }
-    
-    // Crear copias de las carpetas con nombres incrementales
-    const newFolders = clipboard.items.map(item => {
-      if (item.documents !== undefined) {
-        // Es una carpeta
-        const newName = getIncrementalName(item.name);
-        return {
-          ...item,
-          id: Date.now() + Math.random(), // Nuevo ID único
-          name: newName,
-          documents: [...item.documents] // Copiar documentos
-        };
+
+    const carpetas = clipboard.items.filter((item) => item.documents !== undefined);
+    const archivosACopiar = clipboard.items.filter((item) => item.documents === undefined);
+
+    pegarElementos.mutate(
+      { carpetas, archivosACopiar, carpetaPadreId: currentFolderId },
+      {
+        onSuccess: (copiados) => {
+          toast.success(`${copiados} elemento(s) pegado(s)`);
+          setSelectedItems([]);
+        },
+        onError: (e) => toast.error(e.message || 'No se pudo pegar el contenido'),
       }
-      return null;
-    }).filter(Boolean);
-    
-    // Agregar las nuevas carpetas al estado
-    setFolders(prev => [...prev, ...newFolders]);
-    
-    const pastedNames = newFolders.map(f => f.name).join(', ');
-    logActivity('Pegar', `Carpetas pegadas: ${pastedNames}`);
-    alert(`${newFolders.length} elemento(s) pegado(s)`);
-    
-    setSelectedItems([]);
+    );
   };
 
   // Función para renombrar (abre modal)
   const handleRename = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona un elemento para renombrar');
+      toast.error('Selecciona un elemento para renombrar');
       return;
     }
     if (selectedItems.length > 1) {
-      alert('Solo puedes renombrar un elemento a la vez');
+      toast.error('Solo puedes renombrar un elemento a la vez');
       return;
     }
-    
-    // Buscar el elemento seleccionado
+
     const folder = folders.find(f => f.id === selectedItems[0]);
     if (folder) {
-      // Abrir modal de renombrar
       openRenameModal(folder);
-    } else {
-      // Si es un archivo
-      const fileNames = {
-      };
-      const fileName = fileNames[selectedItems[0]];
-      if (fileName) {
-        openRenameModal({ id: selectedItems[0], name: fileName });
-      }
+      return;
     }
+
+    const archivo = standaloneFiles.find((file) => file.id === selectedItems[0]);
+    if (archivo) {
+      openRenameModal(archivo);
+      return;
+    }
+
+    toast.error('El elemento seleccionado ya no existe');
   };
-  
+
   // Función para abrir modal de renombrar
   const openRenameModal = (item) => {
     setItemToRename(item);
     setNewItemName(item.name || item);
     setShowRenameModal(true);
   };
-  
-  // Función para confirmar renombrado
+
+  // Función para confirmar renombrado (API)
   const confirmRename = () => {
     if (!newItemName || !newItemName.trim()) {
-      alert('El nombre no puede estar vacío');
+      toast.error('El nombre no puede estar vacío');
       return;
     }
-    
-    // Si es una carpeta del estado folders
-    if (itemToRename.id) {
-      setFolders(prev => prev.map(f => 
-        f.id === itemToRename.id ? { ...f, name: newItemName.trim() } : f
-      ));
-      logActivity('Renombrar', `"${itemToRename.name}" renombrado a "${newItemName.trim()}"`);
+    if (!itemToRename) return;
+
+    const nombre = newItemName.trim();
+    const opciones = {
+      onSuccess: () => {
+        toast.success('Nombre actualizado');
+        setShowRenameModal(false);
+        setItemToRename(null);
+        setNewItemName('');
+      },
+      onError: (e) => toast.error(e.message || 'No se pudo renombrar'),
+    };
+
+    const carpeta = folders.find((f) => f.id === itemToRename.id);
+    if (carpeta) {
+      renombrarCarpeta.mutate({ carpetaId: carpeta.id, nombre }, opciones);
+      return;
     }
-    
-    // Cerrar modal
-    setShowRenameModal(false);
-    setItemToRename(null);
-    setNewItemName('');
+
+    const archivo = standaloneFiles.find((file) => file.id === itemToRename.id);
+    if (archivo) {
+      renombrarArchivo.mutate({ archivoId: archivo.id, nombre }, opciones);
+      return;
+    }
+
+    toast.error('El elemento seleccionado ya no existe');
   };
 
   // Función para compartir
   const handleShare = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para compartir');
+      toast.error('Selecciona al menos un elemento para compartir');
       return;
     }
     const folder = folders.find(f => f.id === selectedItems[0]);
@@ -1829,52 +1693,83 @@ const TramitesNotariales = () => {
   // Función para mover
   const handleMove = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para mover');
+      toast.error('Selecciona al menos un elemento para mover');
       return;
     }
     setShowMoveModal(true);
   };
-  
-  // Función para confirmar movimiento
+
+  // Función para confirmar movimiento (API)
   const confirmMove = () => {
     if (!moveDestination) {
-      alert('Selecciona una carpeta de destino');
+      toast.error('Selecciona una carpeta de destino');
       return;
     }
-    
-    const destinationFolder = folders.find(f => f.id === moveDestination);
-    logActivity(
-      'Mover', 
-      `${selectedItems.length} elemento(s) movido(s) a "${destinationFolder?.name}"`
-    );
-    
+
+    const destino = buscarCarpeta(folders, moveDestination);
+    const opciones = {
+      onError: (e) => toast.error(e.message || 'No se pudo mover el elemento'),
+    };
+    let movidos = 0;
+
+    selectedItems.forEach((itemId) => {
+      const carpeta = folders.find((f) => f.id === itemId);
+      if (carpeta) {
+        moverCarpeta.mutate({ carpetaId: carpeta.id, nombre: carpeta.name, carpetaPadreId: moveDestination }, opciones);
+        movidos += 1;
+        return;
+      }
+      const archivo = standaloneFiles.find((file) => file.id === itemId);
+      if (archivo) {
+        moverArchivo.mutate({ archivoId: archivo.id, nombre: archivo.name, carpetaId: moveDestination }, opciones);
+        movidos += 1;
+      }
+    });
+
+    if (movidos === 0) {
+      toast.error('Los elementos seleccionados ya no existen');
+      return;
+    }
+
+    toast.success(`Elemento(s) movido(s) a "${destino?.name || 'la carpeta'}"`);
     setShowMoveModal(false);
     setMoveDestination(null);
     setSelectedItems([]);
-    alert(`Elementos movidos a "${destinationFolder?.name}" correctamente`);
   };
 
   // Función para eliminar
   const handleDelete = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para eliminar');
+      toast.error('Selecciona al menos un elemento para eliminar');
       return;
     }
     setShowDeleteModal(true);
   };
-  
-  // Función para confirmar eliminación
+
+  // Función para confirmar eliminación (baja lógica en la API)
   const confirmDelete = () => {
-    const deletedNames = folders
-      .filter(f => selectedItems.includes(f.id))
-      .map(f => f.name)
-      .join(', ');
-    
-    setFolders(prev => prev.filter(f => !selectedItems.includes(f.id)));
-    logActivity('Eliminar', `Eliminado(s): ${deletedNames}`);
+    const opciones = {
+      onError: (e) => toast.error(e.message || 'No se pudo eliminar el elemento'),
+    };
+    let eliminados = 0;
+
+    selectedItems.forEach((itemId) => {
+      const carpeta = folders.find((f) => f.id === itemId);
+      if (carpeta) {
+        eliminarCarpeta.mutate(carpeta.id, opciones);
+        eliminados += 1;
+        return;
+      }
+      const archivo = standaloneFiles.find((file) => file.id === itemId);
+      if (archivo) {
+        eliminarArchivo.mutate(archivo.id, opciones);
+        eliminados += 1;
+      }
+    });
+
+    if (eliminados > 0) toast.success(`${eliminados} elemento(s) eliminado(s)`);
     setShowDeleteModal(false);
     setSelectedItems([]);
-    alert('Elemento(s) eliminado(s) correctamente');
   };
 
   const getDocumentStatusBadge = (status) => {
@@ -1917,29 +1812,6 @@ const TramitesNotariales = () => {
     return colors[color] || "text-gray-500 bg-gray-50";
   };
 
-  // Función para resaltar texto coincidente
-  const highlightText = (text, searchTerm) => {
-    if (!searchTerm.trim()) return text;
-    
-    const regex = new RegExp(`(${searchTerm})`, 'gi');
-    const parts = text.split(regex);
-    
-    return parts.map((part, index) => 
-      regex.test(part) ? (
-        <span key={index} className="bg-yellow-200 font-semibold">
-          {part}
-        </span>
-      ) : (
-        part
-      )
-    );
-  };
-
-  // Función para limpiar búsqueda
-  const clearSearch = () => {
-    setSearchTerm('');
-  };
-
   // Función para abrir carpeta principal
   const openFolder = (folder) => {
     // Cuando haces clic en una carpeta principal, mostrar sus subcarpetas
@@ -1953,7 +1825,7 @@ const TramitesNotariales = () => {
   const goBackToFolders = () => {
     setCurrentView('folders');
     setSelectedFolder(null);
-    setSelectedSubfolder(null);
+    setSelectedSubfolderId(null);
     setCurrentFolderId(null);
     setFolderPath([]);
   };
@@ -1991,7 +1863,7 @@ const TramitesNotariales = () => {
 
   const processDroppedFiles = (files) => {
     const fileAssignments = [];
-    
+
     files.forEach(file => {
       const bestMatch = findBestMatchDocument(file.name, selectedFolder.documents);
       if (bestMatch) {
@@ -2009,25 +1881,39 @@ const TramitesNotariales = () => {
       }
     });
 
-    setDraggedFiles(fileAssignments);
-    
-    // Auto-asignar archivos que tienen coincidencia
-    fileAssignments.forEach(assignment => {
-      if (assignment.assigned) {
-        handleFileUpload(assignment.document, assignment.file);
-      }
-    });
+    const asignados = fileAssignments.filter(a => a.assigned);
+    const sinAsignar = fileAssignments.filter(a => !a.assigned);
 
-    // Mostrar resumen de archivos procesados
-    const assignedCount = fileAssignments.filter(a => a.assigned).length;
-    const totalCount = fileAssignments.length;
-    
-    if (assignedCount > 0) {
-      alert(`Se asignaron automáticamente ${assignedCount} de ${totalCount} archivos`);
+    if (asignados.length > 0) {
+      setSubida({ clave: 'lote', porcentaje: 0 });
+      subirLoteDocumentos.mutate(
+        {
+          carpeta: selectedFolder,
+          asignaciones: asignados.map((a) => ({ documento: a.document, archivo: a.file })),
+          onProgress: (porcentaje) => setSubida({ clave: 'lote', porcentaje }),
+        },
+        {
+          onSuccess: () => {
+            toast.success(`Se asignaron automáticamente ${asignados.length} archivo(s)`);
+            setSubida(null);
+          },
+          onError: (e) => {
+            toast.error(e.message || 'No se pudieron asignar los archivos');
+            setSubida(null);
+          },
+        }
+      );
     }
-    
-    if (assignedCount < totalCount) {
-      alert(`${totalCount - assignedCount} archivos no pudieron ser asignados automáticamente`);
+
+    // Los archivos que no coinciden con ningún requisito se guardan en la carpeta.
+    if (sinAsignar.length > 0) {
+      subirArchivos.mutate(
+        { lista: sinAsignar.map((a) => a.file), carpetaId: selectedFolder.id },
+        {
+          onSuccess: () => toast.success(`${sinAsignar.length} archivo(s) sin coincidencia guardados en la carpeta`),
+          onError: (e) => toast.error(e.message || 'No se pudieron guardar los archivos'),
+        }
+      );
     }
   };
 
@@ -2038,14 +1924,14 @@ const TramitesNotariales = () => {
     input.type = 'file';
     input.accept = '.pdf,.jpg,.jpeg,.png,.doc,.docx,.txt,.xlsx,.xls';
     input.multiple = false; // Para subida individual
-    
+
     input.onchange = (e) => {
       const file = e.target.files[0];
       if (file) {
         handleDocumentFileUpload(document, file);
       }
     };
-    
+
     // Abrir explorador de archivos
     input.click();
   };
@@ -2053,13 +1939,13 @@ const TramitesNotariales = () => {
   // Función para subida masiva
   const handleMassUpload = () => {
     if (!selectedFolder) return;
-    
+
     // Crear input file para subida masiva
     const input = document.createElement('input');
     input.type = 'file';
     input.accept = '.pdf,.jpg,.jpeg,.png,.doc,.docx,.txt,.xlsx,.xls';
     input.multiple = true; // Permitir múltiples archivos
-    
+
     input.onchange = (e) => {
       const files = Array.from(e.target.files);
       if (files.length > 0) {
@@ -2067,86 +1953,124 @@ const TramitesNotariales = () => {
         setShowMassUploadModal(true);
       }
     };
-    
+
     // Abrir explorador de archivos
     input.click();
   };
 
-  // Función para procesar la subida de archivo de documento
-  const handleDocumentFileUpload = (document, file) => {
-    // Simular subida de archivo
-    const fileKey = `${selectedFolder.id}-${document.id}`;
-    setUploadedFiles(prev => ({
-      ...prev,
-      [fileKey]: {
-        file: file,
-        name: file.name,
-        size: file.size,
-        uploadedAt: new Date()
+  // Sube el archivo y liga/actualiza el DocumentoTramite del requisito.
+  const handleDocumentFileUpload = (document, file, carpeta) => {
+    const destino = carpeta || selectedSubfolder || selectedFolder;
+    if (!destino || !document || !file) return;
+
+    const clave = `${destino.id}-${document.id}`;
+    setSubida({ clave, porcentaje: 0 });
+
+    subirDocumento.mutate(
+      {
+        carpeta: destino,
+        documento: document,
+        archivo: file,
+        onProgress: (porcentaje) => setSubida({ clave, porcentaje }),
+      },
+      {
+        onSuccess: () => {
+          toast.success(`"${file.name}" se adjuntó a ${document.name}`);
+          setSubida(null);
+        },
+        onError: (e) => {
+          toast.error(e.message || 'No se pudo subir el documento');
+          setSubida(null);
+        },
       }
-    }));
-
-    // Actualizar el estado del documento
-    setFolders(prevFolders => 
-      prevFolders.map(folder => 
-        folder.id === selectedFolder.id 
-          ? {
-              ...folder,
-              documents: folder.documents.map(doc => 
-                doc.id === document.id 
-                  ? { 
-                      ...doc, 
-                      status: 'present', 
-                      fileUrl: URL.createObjectURL(file),
-                      description: 'Documento validado y almacenado'
-                    }
-                  : doc
-              ),
-              completedCount: folder.documents.filter(doc => 
-                doc.id === document.id || doc.status === 'present'
-              ).length
-            }
-          : folder
-      )
     );
-
-    // Actualizar selectedFolder también
-    if (selectedFolder) {
-      setSelectedFolder(prev => ({
-        ...prev,
-        documents: prev.documents.map(doc => 
-          doc.id === document.id 
-            ? { 
-                ...doc, 
-                status: 'present', 
-                fileUrl: URL.createObjectURL(file),
-                description: 'Documento validado y almacenado'
-              }
-            : doc
-        ),
-        completedCount: prev.documents.filter(doc => 
-          doc.id === document.id || doc.status === 'present'
-        ).length
-      }));
-    }
   };
 
   // Función para procesar subida masiva
   const processMassUpload = () => {
-    let assignedCount = 0;
-    
+    // En la vista de subcarpeta el destino es la subcarpeta abierta.
+    const destino = selectedSubfolder || selectedFolder;
+    if (!destino) return;
+
+    const asignaciones = [];
     massUploadFiles.forEach(file => {
-      const bestMatch = findBestMatchDocument(file.name, selectedFolder.documents);
-      if (bestMatch && bestMatch.status !== 'present') {
-        handleFileUpload(bestMatch, file);
-        assignedCount++;
+      const bestMatch = findBestMatchDocument(file.name, destino.documents);
+      if (bestMatch) {
+        asignaciones.push({ documento: bestMatch, archivo: file });
       }
     });
 
-    setShowMassUploadModal(false);
-    setMassUploadFiles([]);
-    
-    alert(`Se procesaron ${assignedCount} archivos de ${massUploadFiles.length} seleccionados`);
+    if (asignaciones.length === 0) {
+      toast.error('Ningún archivo coincide con los documentos requeridos');
+      return;
+    }
+
+    setSubida({ clave: 'lote', porcentaje: 0 });
+    subirLoteDocumentos.mutate(
+      {
+        carpeta: destino,
+        asignaciones,
+        onProgress: (porcentaje) => setSubida({ clave: 'lote', porcentaje }),
+      },
+      {
+        onSuccess: (total) => {
+          toast.success(`Se procesaron ${total} archivo(s)`);
+          setSubida(null);
+          setShowMassUploadModal(false);
+          setMassUploadFiles([]);
+        },
+        onError: (e) => {
+          toast.error(e.message || 'No se pudieron procesar los archivos');
+          setSubida(null);
+        },
+      }
+    );
+  };
+
+  // Guarda el valor de un campo de texto del grid de subida.
+  const handleSaveTextDocument = (carpeta, document, valorTexto) => {
+    if (!carpeta || !valorTexto || !valorTexto.trim()) {
+      toast.error('Capture el valor antes de guardar');
+      return;
+    }
+
+    guardarTexto.mutate(
+      {
+        carpetaId: carpeta.id,
+        requeridoId: document.requeridoId ?? document.id,
+        documentoId: document.documentoId,
+        valorTexto,
+      },
+      {
+        onSuccess: () => toast.success(`"${document.name}" guardado`),
+        onError: (e) => toast.error(e.message || 'No se pudieron guardar los datos'),
+      }
+    );
+  };
+
+  // Elimina (baja lógica) el documento de trámite del requisito.
+  const handleDeleteDocument = (document, carpeta) => {
+    if (!document?.documentoId) {
+      toast.error('El documento aún no tiene un registro que eliminar');
+      return;
+    }
+    eliminarDocumento.mutate(document.documentoId, {
+      onSuccess: () => toast.success(`"${document.name}" eliminado`),
+      onError: (e) => toast.error(e.message || 'No se pudo eliminar el documento'),
+    });
+  };
+
+  // Abre el archivo del documento en una pestaña (descarga autenticada).
+  const handleOpenDocumentFile = async (document) => {
+    if (!document?.archivoId) {
+      toast.error(`No hay archivo disponible para: ${document?.name || 'el documento'}`);
+      return;
+    }
+    try {
+      await archivosService.abrirEnPestana(document.archivoId);
+    } catch (e) {
+      toast.error(e.message || 'No se pudo abrir el archivo');
+    }
   };
 
   // Función para ver documento
@@ -2156,16 +2080,16 @@ const TramitesNotariales = () => {
   };
 
   // Función para descargar documento
-  const handleDownload = (document) => {
-    console.log('Descargar documento:', document.name);
-    // Aquí iría la lógica para descargar documento
-    if (document.fileUrl) {
-      const link = document.createElement('a');
-      link.href = document.fileUrl;
-      link.download = document.name;
-      link.click();
-    } else {
-      alert(`No hay archivo disponible para: ${document.name}`);
+  const handleDownload = async (document) => {
+    if (!document?.archivoId) {
+      toast.error(`No hay archivo disponible para: ${document?.name || 'el documento'}`);
+      return;
+    }
+    try {
+      const { blob, nombre } = await archivosService.descargar(document.archivoId);
+      guardarBlob(blob, nombre || document.nombreArchivo || document.name);
+    } catch (e) {
+      toast.error(e.message || 'No se pudo descargar el documento');
     }
   };
 
@@ -2174,7 +2098,6 @@ const TramitesNotariales = () => {
     setShowDocumentModal(false);
     setSelectedDocument(null);
   };
-
   // Modal de gestión de permisos
   const PermissionsModal = () => {
     if (!showPermissionsModal || !selectedFolderForPermissions) return null;
@@ -2216,14 +2139,15 @@ const TramitesNotariales = () => {
               </button>
             </div>
             
+            {users.length === 0 && (
+              <div className="flex items-center gap-2 text-sm text-gray-500 mb-4">
+                <Loader2 className="h-4 w-4 animate-spin" /> Cargando usuarios del directorio…
+              </div>
+            )}
+
             <div className="space-y-4">
               {users.map((user) => {
-                const permissions = folderPermissions[selectedFolderForPermissions.id]?.[user.id] || {
-                  canView: false,
-                  canEdit: false,
-                  canDelete: false,
-                  canPrint: false
-                };
+                const permissions = permisosBorrador[user.id] || PERMISOS_VACIOS;
 
                 return (
                   <div key={user.id} className="border border-gray-200 rounded-lg p-4">
@@ -2236,7 +2160,7 @@ const TramitesNotariales = () => {
                         <div>
                           <h4 className="font-medium text-gray-900">{user.name}</h4>
                           <p className="text-sm text-gray-600">{user.email}</p>
-                          <p className="text-xs text-gray-500">{user.role} • Último acceso: {user.lastAccess}</p>
+                          <p className="text-xs text-gray-500">{user.rol || 'Sin rol'}</p>
                         </div>
                       </div>
                       <div className="flex items-center gap-2">
@@ -2345,11 +2269,13 @@ const TramitesNotariales = () => {
                 Cancelar
               </button>
               <button
-                onClick={() => {
-                  alert('Permisos guardados correctamente');
-                  closePermissionsModal();
-                }}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                onClick={guardarPermisos}
+                disabled={
+                  compartirCarpeta.isPending ||
+                  actualizarComparticion.isPending ||
+                  revocarComparticion.isPending
+                }
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 Guardar Cambios
               </button>
@@ -2564,7 +2490,8 @@ const TramitesNotariales = () => {
             </button>
             <button
               onClick={handleCreateMainFolder}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+              disabled={crearCarpeta.isPending}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Crear Carpeta
             </button>
@@ -2631,6 +2558,9 @@ const TramitesNotariales = () => {
                 <option value="moral">Persona Moral</option>
                 <option value="fisica">Persona Física</option>
               </select>
+              <p className="mt-2 text-xs text-gray-500">
+                {documentosPorTipo(newSubfolderData.tipoPersona).length} documento(s) requerido(s) para este tipo de persona
+              </p>
             </div>
           </div>
 
@@ -2644,7 +2574,8 @@ const TramitesNotariales = () => {
             </button>
             <button
               onClick={handleCreateSubfolder}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+              disabled={crearCarpeta.isPending}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Crear Subcarpeta
             </button>
@@ -2681,41 +2612,45 @@ const TramitesNotariales = () => {
           <div className="p-6 space-y-4">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
-                Nombre Completo *
+                Buscar en el directorio *
               </label>
               <input
                 type="text"
-                value={newUserData.name}
-                onChange={(e) => setNewUserData({ ...newUserData, name: e.target.value })}
-                placeholder="Ej: Juan Pérez"
+                value={newUserData.busqueda}
+                onChange={(e) => setNewUserData({ ...newUserData, busqueda: e.target.value })}
+                placeholder="Nombre, usuario o correo"
                 className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               />
             </div>
 
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
-                Correo Electrónico *
+                Usuario *
               </label>
-              <input
-                type="email"
-                value={newUserData.email}
-                onChange={(e) => setNewUserData({ ...newUserData, email: e.target.value })}
-                placeholder="usuario@empresa.com"
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-              />
-            </div>
-
-            <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Teléfono (Opcional)
-              </label>
-              <input
-                type="tel"
-                value={newUserData.phone}
-                onChange={(e) => setNewUserData({ ...newUserData, phone: e.target.value })}
-                placeholder="+52 55 1234 5678"
-                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
-              />
+              <div className="max-h-48 overflow-y-auto border border-gray-200 rounded-lg divide-y divide-gray-200">
+                {usuariosDirectorio.length === 0 ? (
+                  <p className="px-4 py-3 text-sm text-gray-500">Sin coincidencias en el directorio</p>
+                ) : (
+                  usuariosDirectorio.map((user) => (
+                    <button
+                      key={user.id}
+                      type="button"
+                      onClick={() => setNewUserData((prev) => ({ ...prev, usuarioId: user.id }))}
+                      className={`w-full flex items-center gap-3 px-4 py-2 text-left transition-colors ${
+                        newUserData.usuarioId === user.id ? 'bg-blue-50' : 'hover:bg-gray-50'
+                      }`}
+                    >
+                      <div className="w-8 h-8 bg-blue-500 text-white rounded-full flex items-center justify-center text-xs font-semibold">
+                        {user.avatar}
+                      </div>
+                      <div>
+                        <p className="text-sm font-medium text-gray-900">{user.name}</p>
+                        <p className="text-xs text-gray-600">{user.email}</p>
+                      </div>
+                    </button>
+                  ))
+                )}
+              </div>
             </div>
 
             <div>
@@ -2816,7 +2751,8 @@ const TramitesNotariales = () => {
             </button>
             <button
               onClick={handleAddUser}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+              disabled={compartirCarpeta.isPending || !newUserData.usuarioId}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Agregar Usuario
             </button>
@@ -2858,7 +2794,7 @@ const TramitesNotariales = () => {
           <div className="flex-1 p-6 overflow-auto">
             <div className="space-y-3">
               {massUploadFiles.map((file, index) => {
-                const bestMatch = findBestMatchDocument(file.name, selectedFolder.documents);
+                const bestMatch = findBestMatchDocument(file.name, (selectedSubfolder || selectedFolder)?.documents || []);
                 return (
                   <div key={index} className="flex items-center gap-3 p-3 border border-gray-200 rounded-lg">
                     <FileText className="h-8 w-8 text-blue-500" />
@@ -2889,7 +2825,7 @@ const TramitesNotariales = () => {
           <div className="flex items-center justify-between p-6 border-t border-gray-200">
             <div className="text-sm text-gray-600">
               {massUploadFiles.filter(file => 
-                findBestMatchDocument(file.name, selectedFolder.documents)
+                findBestMatchDocument(file.name, (selectedSubfolder || selectedFolder)?.documents || [])
               ).length} archivos serán asignados automáticamente
             </div>
             <div className="flex items-center gap-3">
@@ -2901,9 +2837,10 @@ const TramitesNotariales = () => {
               </button>
               <button
                 onClick={processMassUpload}
-                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+                disabled={subirLoteDocumentos.isPending || subirDocumento.isPending}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Procesar Archivos
+                {subirLoteDocumentos.isPending || subirDocumento.isPending ? 'Procesando…' : 'Procesar Archivos'}
               </button>
             </div>
           </div>
@@ -2955,7 +2892,7 @@ const TramitesNotariales = () => {
 
           {/* Contenido del documento */}
           <div className="flex-1 p-6 overflow-auto">
-            {selectedDocument.fileUrl ? (
+            {selectedDocument.archivoId ? (
               <div className="bg-gray-100 rounded-lg p-8 text-center min-h-[400px] flex items-center justify-center">
                 <div>
                   <selectedDocument.icon className="h-16 w-16 text-gray-400 mx-auto mb-4" />
@@ -3086,8 +3023,10 @@ const TramitesNotariales = () => {
           <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
             {selectedFolder.documents.map((document) => {
               const fileKey = `${selectedFolder.id}-${document.id}`;
-              const uploadedFile = uploadedFiles[fileKey];
-              const textValue = textFieldValues[fileKey] || '';
+              const uploadedFile = document.nombreArchivo
+                ? { name: document.nombreArchivo, size: document.tamano }
+                : null;
+              const textValue = textFieldValues[fileKey] ?? document.valorTexto ?? '';
               const isTextField = document.type === 'text';
               
               return (
@@ -3173,7 +3112,8 @@ const TramitesNotariales = () => {
             <div className="mt-6 flex justify-end">
               <button
                 onClick={handleSaveTextFields}
-                className="flex items-center gap-2 px-6 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium"
+                disabled={guardarTexto.isPending}
+                className="flex items-center gap-2 px-6 py-3 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 <CheckCircle className="h-5 w-5" />
                 Guardar Datos
@@ -3270,8 +3210,10 @@ const TramitesNotariales = () => {
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
               {documentos.map((document) => {
                 const fileKey = `${selectedFolder?.id}-${document.id}`;
-                const uploadedFile = uploadedFiles[fileKey];
-                const status = uploadedFiles[fileKey] ? 'uploaded' : 'pending';
+                const uploadedFile = document.nombreArchivo
+                  ? { name: document.nombreArchivo, size: document.tamano }
+                  : null;
+                const status = document.status === 'present' ? 'uploaded' : 'pending';
                 const isTextField = document.type === 'text';
 
                 return (
@@ -3316,6 +3258,8 @@ const TramitesNotariales = () => {
                         <>
                           <input
                             type={document.name.includes('Correo') ? 'email' : 'tel'}
+                            value={textFieldValues[fileKey] ?? document.valorTexto ?? ''}
+                            onChange={(e) => setTextFieldValues({ ...textFieldValues, [fileKey]: e.target.value })}
                             placeholder={document.description}
                             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
                           />
@@ -3330,12 +3274,14 @@ const TramitesNotariales = () => {
                             Subir
                           </button>
                           <button
+                            onClick={() => handleView(document)}
                             className="w-full px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center justify-center gap-2"
                           >
                             <Eye className="h-4 w-4" />
                             Ver
                           </button>
                           <button
+                            onClick={() => handleDownload(document)}
                             className="w-full px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center justify-center gap-2"
                           >
                             <Download className="h-4 w-4" />
@@ -3353,7 +3299,11 @@ const TramitesNotariales = () => {
         {/* Save button for text fields */}
         {documentos.some(d => d.type === 'text') && (
           <div className="flex justify-end p-6 border-t border-gray-200">
-            <button className="px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2">
+            <button
+              onClick={handleSaveTextFields}
+              disabled={guardarTexto.isPending}
+              className="px-6 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium flex items-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+            >
               ✓ Guardar Datos
             </button>
           </div>
@@ -3493,7 +3443,7 @@ const TramitesNotariales = () => {
                   <div key={activity.id} className="p-4 hover:bg-gray-50 transition-colors">
                     <div className="flex items-start gap-4">
                       <div className="flex-shrink-0">
-                        {getActivityIcon(activity.action)}
+                        {getActivityIcon(activity.action, activity.tipo)}
                       </div>
                       <div className="flex-1 min-w-0">
                         <p className="text-sm font-medium text-gray-900 mb-1">
@@ -3525,14 +3475,14 @@ const TramitesNotariales = () => {
   };
 
   // Función auxiliar para obtener icono según tipo de acción
-  const getActivityIcon = (action) => {
-    if (action.includes('carpeta')) {
+  const getActivityIcon = (action, tipo = '') => {
+    if (tipo === 'carpeta' || action.toLowerCase().includes('carpeta')) {
       return <div className="p-2 bg-blue-50 rounded-lg"><FolderPlus className="h-5 w-5 text-blue-600" /></div>;
-    } else if (action.includes('Compartir') || action.includes('permiso')) {
+    } else if (tipo === 'compartido' || action.includes('Compartir') || action.includes('permiso')) {
       return <div className="p-2 bg-green-50 rounded-lg"><Share2 className="h-5 w-5 text-green-600" /></div>;
-    } else if (action.includes('documento') || action.includes('archivo')) {
+    } else if (tipo === 'archivo' || action.includes('documento') || action.includes('archivo')) {
       return <div className="p-2 bg-purple-50 rounded-lg"><Upload className="h-5 w-5 text-purple-600" /></div>;
-    } else if (action.includes('usuario')) {
+    } else if (tipo === 'usuario' || action.includes('usuario')) {
       return <div className="p-2 bg-orange-50 rounded-lg"><UserPlus className="h-5 w-5 text-orange-600" /></div>;
     }
     return <div className="p-2 bg-gray-50 rounded-lg"><FileText className="h-5 w-5 text-gray-600" /></div>;
@@ -3613,7 +3563,8 @@ const TramitesNotariales = () => {
             </button>
             <button
               onClick={confirmMove}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+              disabled={moverCarpeta.isPending || moverArchivo.isPending}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Mover
             </button>
@@ -3665,7 +3616,8 @@ const TramitesNotariales = () => {
             </button>
             <button
               onClick={confirmDelete}
-              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors"
+              disabled={eliminarCarpeta.isPending || eliminarArchivo.isPending}
+              className="px-4 py-2 bg-red-600 hover:bg-red-700 text-white rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Eliminar
             </button>
@@ -3712,10 +3664,7 @@ const TramitesNotariales = () => {
               </div>
             </div>
             <button
-              onClick={() => {
-                setShowStandalonePreviewModal(false);
-                setSelectedStandaloneFile(null);
-              }}
+              onClick={closeStandalonePreview}
               className="p-2 hover:bg-gray-200 rounded-lg transition-colors"
             >
               <X className="h-5 w-5 text-gray-500" />
@@ -3865,14 +3814,7 @@ const TramitesNotariales = () => {
             <div className="flex gap-2">
               <button 
                 className="flex items-center gap-2 px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-100 transition-colors"
-                onClick={() => {
-                  const link = document.createElement('a');
-                  link.href = selectedStandaloneFile.fileURL;
-                  link.download = selectedStandaloneFile.name;
-                  document.body.appendChild(link);
-                  link.click();
-                  document.body.removeChild(link);
-                }}
+                onClick={() => handleDownloadStandaloneFile(selectedStandaloneFile)}
               >
                 <Download className="h-4 w-4" />
                 Descargar
@@ -3885,10 +3827,7 @@ const TramitesNotariales = () => {
               </button>
             </div>
             <button
-              onClick={() => {
-                setShowStandalonePreviewModal(false);
-                setSelectedStandaloneFile(null);
-              }}
+              onClick={closeStandalonePreview}
               className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
             >
               Cerrar
@@ -3952,7 +3891,8 @@ const TramitesNotariales = () => {
             </button>
             <button
               onClick={confirmRename}
-              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors"
+              disabled={renombrarCarpeta.isPending || renombrarArchivo.isPending}
+              className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Renombrar
             </button>
@@ -4054,7 +3994,7 @@ const TramitesNotariales = () => {
                   <div className="mt-3 bg-gray-200 rounded-full h-2">
                     <div 
                       className="bg-blue-600 h-2 rounded-full transition-all"
-                      style={{ width: `${(subfolder.completedCount / subfolder.totalCount) * 100}%` }}
+                      style={{ width: `${subfolder.totalCount ? (subfolder.completedCount / subfolder.totalCount) * 100 : 0}%` }}
                     />
                   </div>
                 </div>
@@ -4069,34 +4009,28 @@ const TramitesNotariales = () => {
   const renderSubfolderDetail = () => {
     if (!selectedSubfolder) return null;
 
+    const carpetaPadre = buscarCarpeta(folders, currentFolderId);
+
     return (
       <DocumentUploadGrid
         folder={selectedSubfolder}
-        parentFolderName={folders.find(f => f.id === currentFolderId)?.name || 'Carpeta'}
+        parentFolderName={carpetaPadre?.name || 'Carpeta'}
         onBack={goBackFromSubfolder}
-        uploadedFiles={uploadedFilesSubfolder}
-        onFileUpload={(docId, file) => {
-          const fileKey = `${selectedSubfolder.id}-${docId}`;
-          setUploadedFilesSubfolder(prev => ({
-            ...prev,
-            [fileKey]: {
-              file: file,
-              name: file.name,
-              size: file.size,
-              uploadedAt: new Date()
-            }
-          }));
-        }}
-        onFileDelete={(docId) => {
-          const fileKey = `${selectedSubfolder.id}-${docId}`;
-          setUploadedFilesSubfolder(prev => {
-            const updated = { ...prev };
-            delete updated[fileKey];
-            return updated;
-          });
-        }}
+        isPending={
+          subirDocumento.isPending ||
+          subirLoteDocumentos.isPending ||
+          guardarTexto.isPending ||
+          eliminarDocumento.isPending
+        }
+        subida={subida}
+        onFileUpload={(document, file) => handleDocumentFileUpload(document, file, selectedSubfolder)}
+        onFileDelete={(document) => handleDeleteDocument(document, selectedSubfolder)}
+        onFileView={handleOpenDocumentFile}
+        onFileDownload={handleDownload}
+        onSaveText={(document, valorTexto) => handleSaveTextDocument(selectedSubfolder, document, valorTexto)}
         onMassUpload={(files) => {
-          console.log('Mass upload:', files);
+          setMassUploadFiles(files);
+          setShowMassUploadModal(true);
         }}
       />
     );
@@ -4152,17 +4086,16 @@ const TramitesNotariales = () => {
                 })}
                 className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               >
-                <option value="moral">Persona Moral (9 documentos)</option>
-                <option value="fisica">Persona Física (5 documentos)</option>
+                <option value="moral">Persona Moral ({documentosPorTipo('moral').length} documentos)</option>
+                <option value="fisica">Persona Física ({documentosPorTipo('fisica').length} documentos)</option>
               </select>
             </div>
 
             {/* Descripción del tipo seleccionado */}
             <div className="bg-blue-50 border border-blue-200 rounded-lg p-3 text-sm text-blue-700">
-              {newSubfolderData.tipoPersona === 'moral' 
-                ? '✓ Se crearán 9 campos para documentos de Persona Moral'
-                : '✓ Se crearán 5 campos (3 archivos + 2 campos de texto) para Persona Física'
-              }
+              {`✓ La carpeta tendrá ${documentosPorTipo(newSubfolderData.tipoPersona).length} campo(s) de ${
+                newSubfolderData.tipoPersona === 'moral' ? 'Persona Moral' : 'Persona Física'
+              } según el catálogo de requisitos`}
             </div>
           </div>
 
@@ -4175,7 +4108,8 @@ const TramitesNotariales = () => {
             </button>
             <button
               onClick={handleCreateSubfolder}
-              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+              disabled={crearCarpeta.isPending}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
             >
               Crear Subcarpeta
             </button>
@@ -4300,7 +4234,17 @@ const TramitesNotariales = () => {
 
   // Vista principal de carpetas
   const renderFoldersView = () => {
-    const sortedFolders = getSortedFolders(getCurrentFolders());
+    // La búsqueda filtra en memoria sobre los datos de la API.
+    const termino = normalizarTexto(searchTerm);
+    const coincide = (nombre = '') => !termino || normalizarTexto(nombre).includes(termino);
+
+    const sortedFolders = getSortedFolders(
+      getCurrentFolders().filter(
+        (folder) =>
+          coincide(folder.name) || (folder.documents || []).some((doc) => coincide(doc.name))
+      )
+    );
+    const archivosVisibles = standaloneFiles.filter((file) => coincide(file.name));
     
     return (
       <div>
@@ -4375,7 +4319,7 @@ const TramitesNotariales = () => {
         ))}
 
         {/* Archivos sueltos (fuera de carpetas) */}
-        {standaloneFiles.map((file) => (
+        {archivosVisibles.map((file) => (
           <div 
             key={file.id}
             className={`bg-white border rounded-lg p-4 hover:shadow-lg transition-all group relative ${
@@ -4417,12 +4361,7 @@ const TramitesNotariales = () => {
                   <button
                     onClick={(e) => {
                       e.stopPropagation();
-                      const link = document.createElement('a');
-                      link.href = file.fileURL;
-                      link.download = file.name;
-                      document.body.appendChild(link);
-                      link.click();
-                      document.body.removeChild(link);
+                      handleDownloadStandaloneFile(file);
                     }}
                     className="w-full px-4 py-2 text-left text-sm hover:bg-gray-50 flex items-center gap-2"
                   >
@@ -4448,9 +4387,9 @@ const TramitesNotariales = () => {
               className="flex flex-col items-center text-center cursor-pointer"
             >
               <div className="mb-3 mt-4">
-                {file.type.includes('pdf') ? (
+                {file.fileType === 'pdf' ? (
                   <FileText className="h-12 w-12 text-red-500 group-hover:text-red-600 transition-colors" />
-                ) : file.type.includes('image') ? (
+                ) : file.fileType === 'image' ? (
                   <FileText className="h-12 w-12 text-green-500 group-hover:text-green-600 transition-colors" />
                 ) : (
                   <FileText className="h-12 w-12 text-gray-500 group-hover:text-gray-600 transition-colors" />
@@ -4492,7 +4431,7 @@ const TramitesNotariales = () => {
                     </td>
                     <td className="px-6 py-4 text-sm text-gray-600">Carpeta</td>
                     <td className="px-6 py-4 text-sm text-gray-600">{folder.size}</td>
-                    <td className="px-6 py-4 text-sm text-gray-600">Hace 2 horas</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{folder.fechaActualizacion}</td>
                     <td className="px-6 py-4">
                       <div className="flex items-center gap-2">
                         <button
@@ -4516,31 +4455,43 @@ const TramitesNotariales = () => {
                 ))}
                 
                 {/* Archivos individuales */}
-                <tr className="hover:bg-gray-50 cursor-pointer">
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-3">
-                      <input
-                        type="checkbox"
-                        className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                      />
-                      <FileText className="h-5 w-5 text-red-500" />
-                      <span className="text-sm font-medium text-gray-900">Reporte Financiero Q1.pdf</span>
-                    </div>
-                  </td>
-                  <td className="px-6 py-4 text-sm text-gray-600">PDF</td>
-                  <td className="px-6 py-4 text-sm text-gray-600">2.4 MB</td>
-                  <td className="px-6 py-4 text-sm text-gray-600">Hace 1 día</td>
-                  <td className="px-6 py-4">
-                    <div className="flex items-center gap-2">
-                      <button className="p-1 hover:bg-blue-50 rounded text-blue-600">
-                        <Eye className="h-4 w-4" />
-                      </button>
-                      <button className="p-1 hover:bg-green-50 rounded text-green-600">
-                        <Share2 className="h-4 w-4" />
-                      </button>
-                    </div>
-                  </td>
-                </tr>
+                {archivosVisibles.map((file) => (
+                  <tr key={file.id} className="hover:bg-gray-50 cursor-pointer">
+                    <td className="px-6 py-4">
+                      <div className="flex items-center gap-3">
+                        <input
+                          type="checkbox"
+                          checked={selectedItems.includes(file.id)}
+                          onChange={() => toggleSelectItem(file.id)}
+                          className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                        />
+                        <FileText className="h-5 w-5 text-red-500" />
+                        <span className="text-sm font-medium text-gray-900">{file.name}</span>
+                      </div>
+                    </td>
+                    <td className="px-6 py-4 text-sm text-gray-600">
+                      {(file.extension || '').replace('.', '').toUpperCase() || 'Archivo'}
+                    </td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{file.size}</td>
+                    <td className="px-6 py-4 text-sm text-gray-600">{file.modified}</td>
+                    <td className="px-6 py-4">
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => handleViewStandaloneFile(file)}
+                          className="p-1 hover:bg-blue-50 rounded text-blue-600"
+                        >
+                          <Eye className="h-4 w-4" />
+                        </button>
+                        <button
+                          onClick={() => handleDownloadStandaloneFile(file)}
+                          className="p-1 hover:bg-green-50 rounded text-green-600"
+                        >
+                          <Download className="h-4 w-4" />
+                        </button>
+                      </div>
+                    </td>
+                  </tr>
+                ))}
 
               </tbody>
             </table>
@@ -4620,6 +4571,53 @@ const TramitesNotariales = () => {
         
         {/* Main Content */}
         <main className="flex-1 overflow-auto p-6 bg-gray-50">
+          {/* Estado de carga y error de la API */}
+          {(cargando || hayErrorCarga) && (
+            <div
+              className={`mb-6 rounded-lg border p-4 flex items-center justify-between ${
+                hayErrorCarga ? 'bg-red-50 border-red-200' : 'bg-white border-gray-200'
+              }`}
+            >
+              <div className="flex items-center gap-3 text-sm">
+                {hayErrorCarga ? (
+                  <AlertCircle className="h-5 w-5 text-red-600" />
+                ) : (
+                  <Loader2 className="h-5 w-5 text-blue-600 animate-spin" />
+                )}
+                <span className={hayErrorCarga ? 'text-red-700' : 'text-gray-700'}>
+                  {hayErrorCarga
+                    ? mensajeErrorCarga
+                    : 'Cargando carpetas, archivos y documentos de trámite…'}
+                </span>
+              </div>
+              {hayErrorCarga && (
+                <button
+                  onClick={reintentarCarga}
+                  className="flex items-center gap-2 px-4 py-2 border border-red-300 text-red-700 rounded-lg hover:bg-red-100 transition-colors text-sm"
+                >
+                  <RefreshCw className="h-4 w-4" />
+                  Reintentar
+                </button>
+              )}
+            </div>
+          )}
+
+          {/* Progreso de la subida en curso */}
+          {subida && (
+            <div className="mb-6 bg-white border border-blue-200 rounded-lg p-4">
+              <div className="flex items-center gap-2 text-sm text-blue-700 mb-2">
+                <Loader2 className="h-4 w-4 animate-spin" />
+                Subiendo archivo… {subida.porcentaje ?? 0}%
+              </div>
+              <div className="w-full bg-gray-200 rounded-full h-2">
+                <div
+                  className="bg-blue-600 h-2 rounded-full transition-all"
+                  style={{ width: `${subida.porcentaje ?? 0}%` }}
+                />
+              </div>
+            </div>
+          )}
+
           {/* Header Section - Diseño Mis Archivos */}
           {currentView === 'folders' && (
             <div>
@@ -4641,7 +4639,8 @@ const TramitesNotariales = () => {
                 <div className="flex items-center gap-3">
                   <button 
                     onClick={() => standaloneFileInputRef.current?.click()}
-                    className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors shadow-sm"
+                    disabled={subirArchivos.isPending}
+                    className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors shadow-sm disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <Upload className="h-4 w-4" />
                     Subir Archivo
@@ -4671,6 +4670,13 @@ const TramitesNotariales = () => {
                     <FolderPlus className="h-4 w-4" />
                     Nueva Carpeta
                   </button>
+                  <a
+                    href="/control-expedientes"
+                    className="flex items-center gap-2 px-4 py-2.5 border border-blue-200 bg-blue-50 hover:bg-blue-100 text-blue-800 rounded-lg font-medium transition-colors"
+                  >
+                    <FolderOpen className="h-4 w-4" />
+                    Control de Expedientes
+                  </a>
                 </div>
               </div>
 
@@ -4694,7 +4700,7 @@ const TramitesNotariales = () => {
                   <div className="flex items-center justify-between">
                     <div>
                       <p className="text-xs text-gray-500 mb-1">Carpetas</p>
-                      <p className="text-2xl font-bold text-green-600">{folders.length}</p>
+                      <p className="text-2xl font-bold text-green-600">{totalCarpetas}</p>
                     </div>
                     <div className="p-2.5 bg-green-50 rounded-lg">
                       <FolderOpen className="h-6 w-6 text-green-600" />
@@ -4785,7 +4791,8 @@ const TramitesNotariales = () => {
                   </button>
                   <button 
                     onClick={handlePaste}
-                    className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
+                    disabled={pegarElementos.isPending}
+                    className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm disabled:opacity-60 disabled:cursor-not-allowed"
                   >
                     <Clipboard className="h-4 w-4" />
                     <span>Pegar</span>
@@ -4924,7 +4931,9 @@ const TramitesNotariales = () => {
           )}
 
           {/* Contenido principal */}
-          {currentView === 'folders' && renderFoldersView()}
+          {currentView === 'folders' && activeTab === 'mis-archivos' && renderFoldersView()}
+          {currentView === 'folders' && activeTab === 'compartidos' && renderSharedView()}
+          {currentView === 'folders' && activeTab === 'recientes' && renderRecentView()}
           {currentView === 'folder-detail' && renderFolderDetailWithSubfolders()}
           {currentView === 'subfolder-detail' && renderSubfolderDetail()}
         </main>

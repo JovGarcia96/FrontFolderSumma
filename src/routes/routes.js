@@ -1,81 +1,115 @@
-import Login from "../components/login/login";
-import DashboardMain from "../components/dashboard_main/dashboard_main";
-import TramitesNotariales from "../components/tramites_notariales/tramites_notariales";
-import Bank from "../components/bank/bank";
-import GirosComerciales from "../components/giroscomerciales/girsocomerciales";
-import BancaSegundoPiso from "../components/banca_segundopiso/banca_segundopiso";
-import Dominios from "../components/dominios/dominios";
-import BancaPrimerPiso from "../components/banca_primerpiso/banca_primerpiso";
-import ErrorService from "../components/errorservice/errorservice";
-import Error404 from "../components/error404/error404";
-import PanelControl from "../components/paneldecontrol/paneldecontrol";
-import Notificaciones from "../components/notificacionesdata/notificaciones";
-import MisArchivos from "../components/mis_archivos/mis-archivos";
+import Login from '../components/login/login';
+import DashboardMain from '../components/dashboard_main/dashboard_main';
+import TramitesNotariales from '../components/tramites_notariales/tramites_notariales';
+import Bank from '../components/bank/bank';
+import GirosComerciales from '../components/giroscomerciales/girsocomerciales';
+import BancaSegundoPiso from '../components/banca_segundopiso/banca_segundopiso';
+import Dominios from '../components/dominios/dominios';
+import BancaPrimerPiso from '../components/banca_primerpiso/banca_primerpiso';
+import ErrorService from '../components/errorservice/errorservice';
+import Error404 from '../components/error404/error404';
+import PanelControl from '../components/paneldecontrol/paneldecontrol';
+import Notificaciones from '../components/notificacionesdata/notificaciones';
+import MisArchivos from '../components/mis_archivos/mis-archivos';
+import CambioPassword from '../components/cambio-password/cambio-password';
+import ControlExpedientes from '../components/control_expedientes/control-expedientes';
+
+/**
+ * Rutas de la aplicación.
+ *
+ * `permiso` es la clave del permiso de módulo (tabla permisos_modulo) que se
+ * compara con los permisos del JWT. `publica: true` solo aplica al login y a
+ * las dos pantallas de error, que no consumen datos ni exponen información.
+ */
 const routes = [
   {
-    path: "/login",
+    path: '/cambiar-password',
+    Component: CambioPassword,
+    title: 'Cambiar contraseña',
+  },
+  {
+    path: '/login',
     Component: Login,
-    title: "Inicio sesión"
+    title: 'Iniciar sesión',
+    publica: true,
   },
   {
-    path: "/dashboard",
+    path: '/dashboard',
     Component: DashboardMain,
-    title: "Dashboard Principal"
+    title: 'Dashboard principal',
+    permiso: 'inicio',
   },
   {
-    path: "/tramites_notariales",
+    path: '/tramites_notariales',
     Component: TramitesNotariales,
-    title: "Trámites Notariales"
+    title: 'Trámites notariales',
+    permiso: 'tramites-notariales',
   },
   {
-    path: "/bank",
+    path: '/control-expedientes',
+    Component: ControlExpedientes,
+    title: 'Control de expedientes',
+    permiso: 'tramites-notariales',
+  },
+  {
+    path: '/bank',
     Component: Bank,
-    title: "Bancos"
+    title: 'Bancos',
+    permiso: 'banco',
   },
-   {
-    path: "/giroscomerciales",
+  {
+    path: '/giroscomerciales',
     Component: GirosComerciales,
-    title: "Giros Comerciales"
+    title: 'Giros comerciales',
+    permiso: 'giros-comerciales',
   },
   {
-    path: "/banca_primerpiso",
+    path: '/banca_primerpiso',
     Component: BancaPrimerPiso,
-    title: "Banca Primer Piso"
+    title: 'Banca primer piso',
+    permiso: 'banca-primer-piso',
   },
   {
-    path: "/banca_segundopiso",
+    path: '/banca_segundopiso',
     Component: BancaSegundoPiso,
-    title: "Banca Segundo Piso"
+    title: 'Banca segundo piso',
+    permiso: 'banca-segundo-piso',
   },
   {
-    path: "/dominios",
+    path: '/dominios',
     Component: Dominios,
-    title: "Dominios"
+    title: 'Dominios',
+    permiso: 'dominios',
   },
   {
-    path: "/errrorservice",
+    path: '/errrorservice',
     Component: ErrorService,
-    title: "ErrorServices"
+    title: 'Error de servicio',
+    publica: true,
   },
   {
-    path: "/error404",
+    path: '/error404',
     Component: Error404,
-    title: "Error404"
+    title: 'Página no encontrada',
+    publica: true,
   },
   {
-    path: "/paneldecontrol",
+    path: '/paneldecontrol',
     Component: PanelControl,
-    title: "PaneldeControl"
+    title: 'Panel de control',
+    permiso: 'panel-control',
   },
   {
-    path: "/notificaciones",
+    path: '/notificaciones',
     Component: Notificaciones,
-    title: "Notificaciones"
+    title: 'Notificaciones',
+    permiso: 'enviar-notificaciones',
   },
   {
-    path: "/mis-archivos",
+    path: '/mis-archivos',
     Component: MisArchivos,
-    title: "Mis Archivos"
+    title: 'Mis archivos',
+    permiso: 'mis-archivos',
   },
 ];
 

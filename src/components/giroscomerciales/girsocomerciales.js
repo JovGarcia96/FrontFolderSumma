@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
@@ -9,11 +9,9 @@ import {
   Edit, 
   Trash2, 
   Search, 
-  Filter, 
   TrendingUp, 
   Building, 
   Activity,
-  Home,
   ChevronLeft,
   Eye,
   X,
@@ -23,66 +21,106 @@ import {
   AlertCircle,
   CheckCircle,
   ChevronDown,
-  Check
+  Check,
+  Loader2,
+  RefreshCw,
+  Download
 } from 'lucide-react';
+import { useQueryClient } from '@tanstack/react-query';
+import toast from 'react-hot-toast';
+import { useDominios, useGiros, useGiroDominios } from '../../hooks/queries';
+import { adaptDominio, adaptGiro, toApiGiro } from '../../apis/adapters';
+import useApiMutation from '../../hooks/useApiMutation';
+import { queryKeys } from '../../query/queryClient';
+import { girosService } from '../../apis/services/catalogos';
+import { normalizarTexto } from '../../utils/format';
+
+const NUEVO_GIRO = {
+  nombreGiro: "",
+  descripcion: "",
+  activo: true,
+  empresasAsociadas: 0,
+  dominiosRelacionados: [],
+};
+
+const listaDe = (respuesta) => (Array.isArray(respuesta) ? respuesta : []);
+
+/** El DTO de dominio asociado expone `dominioId`, no `id`. */
+const idDominioAsociado = (dto, dominio) =>
+  dominio.id ?? dto?.dominioId ?? dto?.idGiroDominio ?? null;
+
+/** Exporta filas a CSV (generado en el cliente, sin dependencias). */
+const descargarCsv = (filas, nombreArchivo) => {
+  const escapar = (valor) => `"${String(valor ?? "").replace(/"/g, '""')}"`;
+  const contenido = filas.map((fila) => fila.map(escapar).join(",")).join("\r\n");
+  const blob = new Blob([`\uFEFF${contenido}`], { type: "text/csv;charset=utf-8;" });
+  const url = URL.createObjectURL(blob);
+  const enlace = document.createElement("a");
+  enlace.href = url;
+  enlace.download = nombreArchivo;
+  document.body.appendChild(enlace);
+  enlace.click();
+  enlace.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 5000);
+};
 
 const GirosComerciales = () => {
   const navigate = useNavigate();
 
-  const [giros, setGiros] = useState([
-    {
-      id: 1,
-      nombreGiro: "Tecnología",
-      codigo: "GC001",
-      descripcion: "Empresas dedicadas al desarrollo de software, hardware y servicios tecnológicos",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:14",
-      empresasAsociadas: 45,
-      dominiosRelacionados: ["orion.com.mx", "techsolutions.com"],
-    },
-    {
-      id: 2,
-      nombreGiro: "Construcción",
-      codigo: "GC002",
-      descripcion: "Empresas del sector construcción, infraestructura y desarrollo inmobiliario",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:14",
-      empresasAsociadas: 32,
-      dominiosRelacionados: ["construmax.mx", "edificaciones.com"],
-    },
-    {
-      id: 3,
-      nombreGiro: "Retail",
-      codigo: "GC003",
-      descripcion: "Comercio al por menor, tiendas departamentales y centros comerciales",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:14",
-      empresasAsociadas: 58,
-      dominiosRelacionados: ["megastore.mx", "retailplus.com"],
-    },
-    {
-      id: 4,
-      nombreGiro: "Salud",
-      codigo: "GC004",
-      descripcion: "Instituciones de salud, hospitales, clínicas y servicios médicos",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:14",
-      empresasAsociadas: 28,
-      dominiosRelacionados: ["clinicamedica.mx", "saludtotal.com"],
-    },
-    {
-      id: 5,
-      nombreGiro: "Inmobiliarias",
-      codigo: "GC005",
-      descripcion: "Empresas dedicadas a la compra, venta y administración de bienes raíces",
-      activo: false,
-      fechaCreacion: "28/07/2025, 17:20:37",
-      empresasAsociadas: 15,
-      dominiosRelacionados: ["bienesraices.mx"],
-    },
-  ]);
+  const { data: girosDto, isLoading, isError, error, refetch } = useGiros();
+  const giros = useMemo(
+    () => listaDe(girosDto).map((dto) => adaptGiro(dto)),
+    [girosDto],
+  );
+
+  // Giro cuyos dominios asociados se están consultando (info / edición).
+  const [dominiosGiroId, setDominiosGiroId] = useState(null);
+  const [dominiosSeleccionados, setDominiosSeleccionados] = useState([]);
+  const dominiosOriginales = useRef([]);
+  const dominiosInicializados = useRef(null);
+
+  const {
+    data: dominiosGiroDto,
+    isLoading: cargandoDominiosGiro,
+    isError: errorDominiosGiro,
+    error: errorDominiosGiroDetalle,
+    refetch: refetchDominiosGiro,
+  } = useGiroDominios(dominiosGiroId);
+
+  const dominiosAsociados = useMemo(
+    () =>
+      listaDe(dominiosGiroDto).map((dto) => {
+        const dominio = adaptDominio(dto);
+        return { ...dominio, id: idDominioAsociado(dto, dominio) };
+      }),
+    [dominiosGiroDto],
+  );
+
+  const queryClient = useQueryClient();
+  const invalidarDominiosGiro = (giroId) =>
+    queryClient.invalidateQueries({ queryKey: queryKeys.giroDominios(giroId) });
+
+  const crearGiro = useApiMutation((payload) => girosService.crear(payload), {
+    invalidate: [queryKeys.giros],
+  });
+  const actualizarGiro = useApiMutation(
+    ({ id, payload }) => girosService.actualizar(id, payload),
+    { invalidate: [queryKeys.giros] },
+  );
+  const eliminarGiro = useApiMutation((id) => girosService.eliminar(id), {
+    invalidate: [queryKeys.giros],
+  });
+  const asociarDominio = useApiMutation(
+    ({ giroId, dominioId }) => girosService.asociarDominio(giroId, dominioId),
+    { invalidate: [queryKeys.giros] },
+  );
+  const desasociarDominio = useApiMutation(
+    ({ giroId, dominioId }) => girosService.desasociarDominio(giroId, dominioId),
+    { invalidate: [queryKeys.giros] },
+  );
 
   const [searchTerm, setSearchTerm] = useState("");
+  const [filtroEstado, setFiltroEstado] = useState("todos");
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
   const [isDeleteDialogOpen, setIsDeleteDialogOpen] = useState(false);
@@ -115,60 +153,52 @@ const GirosComerciales = () => {
       document.removeEventListener('mousedown', handleClickOutside);
     };
   }, []);
-  const [newGiro, setNewGiro] = useState({
-    nombreGiro: "",
-    descripcion: "",
-    activo: true,
-    empresasAsociadas: 0,
-    dominiosRelacionados: [],
-  });
+  const [newGiro, setNewGiro] = useState(NUEVO_GIRO);
 
-  // Lista de dominios disponibles
-  const dominiosDisponibles = [
-    "orion.com.mx",
-    "easytransfer.com",
-    "summa.mx",
-    "testdomain.net",
-    "techsolutions.com",
-    "construmax.mx",
-    "edificaciones.com",
-    "megastore.mx",
-    "retailplus.com",
-    "clinicamedica.mx",
-    "saludtotal.com",
-    "bienesraices.mx",
-  ];
-
-  // Datos de empresas por giro
-  const empresasPorGiro = {
-    1: [ // Tecnología
-      { id: 1, nombre: "Tech Solutions SA", categoria: "Tecnología", fechaCreacion: "15/01/2024", fechaVencimiento: "15/01/2025" },
-      { id: 2, nombre: "Digital Innovations", categoria: "Tecnología", fechaCreacion: "20/02/2024", fechaVencimiento: "20/02/2025" },
-      { id: 3, nombre: "Software Pro", categoria: "Tecnología", fechaCreacion: "10/03/2024", fechaVencimiento: "10/03/2025" },
-    ],
-    2: [ // Construcción
-      { id: 4, nombre: "Construmax SA", categoria: "Construcción", fechaCreacion: "05/01/2024", fechaVencimiento: "05/01/2025" },
-      { id: 5, nombre: "Edificaciones del Norte", categoria: "Construcción", fechaCreacion: "12/02/2024", fechaVencimiento: "12/02/2025" },
-    ],
-    3: [ // Retail
-      { id: 6, nombre: "Mega Store", categoria: "Retail", fechaCreacion: "08/01/2024", fechaVencimiento: "08/01/2025" },
-      { id: 7, nombre: "Retail Plus", categoria: "Retail", fechaCreacion: "18/03/2024", fechaVencimiento: "18/03/2025" },
-      { id: 8, nombre: "Comercial Express", categoria: "Retail", fechaCreacion: "25/04/2024", fechaVencimiento: "25/04/2025" },
-    ],
-    4: [ // Salud
-      { id: 9, nombre: "Clínica Médica", categoria: "Salud", fechaCreacion: "10/02/2024", fechaVencimiento: "10/02/2025" },
-      { id: 10, nombre: "Salud Total", categoria: "Salud", fechaCreacion: "15/03/2024", fechaVencimiento: "15/03/2025" },
-    ],
-    5: [ // Inmobiliarias
-      { id: 11, nombre: "Bienes Raíces MX", categoria: "Inmobiliarias", fechaCreacion: "20/01/2024", fechaVencimiento: "20/01/2025" },
-    ],
-  };
-
-  const filteredGiros = giros.filter(
-    (giro) =>
-      giro.nombreGiro.toLowerCase().includes(searchTerm.toLowerCase()) ||
-      giro.descripcion.toLowerCase().includes(searchTerm.toLowerCase()),
+  // Catálogo real de dominios para asociarlos al giro.
+  const { data: dominiosDto, isLoading: cargandoCatalogoDominios } = useDominios();
+  const dominiosCatalogo = useMemo(
+    () =>
+      listaDe(dominiosDto)
+        .map((dto) => adaptDominio(dto))
+        .filter((dominio) => dominio.id != null),
+    [dominiosDto],
   );
+
+  const nombreDominioDe = (dominioId) =>
+    dominiosCatalogo.find((dominio) => dominio.id === dominioId)?.nombreDominio ||
+    dominiosAsociados.find((dominio) => dominio.id === dominioId)?.nombreDominio ||
+    `Dominio #${dominioId}`;
+
+  // Al abrir la edición se precargan los dominios asociados reales del giro.
+  useEffect(() => {
+    if (!isEditDialogOpen || !dominiosGiroId || cargandoDominiosGiro || errorDominiosGiro) return;
+    if (dominiosInicializados.current === dominiosGiroId) return;
+    const ids = dominiosAsociados
+      .map((dominio) => dominio.id)
+      .filter((dominioId) => dominioId != null);
+    dominiosInicializados.current = dominiosGiroId;
+    dominiosOriginales.current = ids;
+    setDominiosSeleccionados(ids);
+  }, [
+    isEditDialogOpen,
+    dominiosGiroId,
+    cargandoDominiosGiro,
+    errorDominiosGiro,
+    dominiosAsociados,
+  ]);
+
+  const filteredGiros = useMemo(() => {
+    const termino = normalizarTexto(searchTerm);
+    return giros.filter((giro) => {
+      const coincideEstado =
+        filtroEstado === "todos" ||
+        (filtroEstado === "activos" ? giro.activo : !giro.activo);
+      if (!coincideEstado) return false;
+      if (!termino) return true;
+      return normalizarTexto(`${giro.nombreGiro} ${giro.codigo} ${giro.descripcion}`).includes(termino);
+    });
+  }, [giros, filtroEstado, searchTerm]);
 
   const activeGiros = giros.filter((giro) => giro.activo).length;
   const inactiveGiros = giros.filter((giro) => !giro.activo).length;
@@ -180,44 +210,116 @@ const GirosComerciales = () => {
   const currentGiros = filteredGiros.slice(indexOfFirstItem, indexOfLastItem);
   const totalPages = Math.ceil(filteredGiros.length / itemsPerPage);
 
+  // Volver a la página 1 al filtrar y evitar páginas vacías al borrar.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [searchTerm, filtroEstado]);
+
+  useEffect(() => {
+    if (totalPages > 0 && currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
+
   const handlePageChange = (pageNumber) => {
     setCurrentPage(pageNumber);
   };
 
   const handleViewInfo = (giro) => {
     setSelectedGiroInfo(giro);
+    setDominiosGiroId(giro.id);
     setShowInfoModal(true);
+  };
+
+  /** Abre la edición precargando los dominios asociados del giro. */
+  const abrirEdicion = (giro) => {
+    dominiosInicializados.current = null;
+    dominiosOriginales.current = [];
+    setDominiosSeleccionados([]);
+    setDominiosGiroId(giro.id);
+    setEditingGiro({ ...giro });
+    setIsEditDialogOpen(true);
   };
 
   const handleShowEmpresas = (giro) => {
     setSelectedGiroEmpresas(giro);
+    setDominiosGiroId(giro.id);
     setShowEmpresasTable(true);
   };
 
-  const handleCreateGiro = () => {
-    const newId = Math.max(...giros.map((g) => g.id)) + 1;
-    const giro = {
-      id: newId,
-      ...newGiro,
-      codigo: `GC${newId.toString().padStart(3, '0')}`,
-      fechaCreacion: new Date().toLocaleDateString('es-ES') + ', ' + new Date().toLocaleTimeString('es-ES', { hour12: false }),
-    };
-    setGiros([...giros, giro]);
-    setNewGiro({ 
-      nombreGiro: "", 
-      descripcion: "", 
-      activo: true,
-      empresasAsociadas: 0,
-      dominiosRelacionados: [],
-    });
-    setIsCreateDialogOpen(false);
+  /** Código provisional consecutivo (el backend lo exige y el formulario no lo captura). */
+  const siguienteCodigo = () => {
+    const consecutivo = giros.reduce((maximo, giro) => {
+      const numero = parseInt(String(giro.codigo || '').replace(/\D/g, ''), 10);
+      return Number.isFinite(numero) ? Math.max(maximo, numero) : maximo;
+    }, 0);
+    return `GC${String(consecutivo + 1).padStart(3, '0')}`;
   };
 
-  const handleEditGiro = () => {
-    if (editingGiro) {
-      setGiros(giros.map((giro) => (giro.id === editingGiro.id ? editingGiro : giro)));
+  const handleCreateGiro = async () => {
+    if (!newGiro.nombreGiro.trim()) {
+      toast.error("El nombre del giro es obligatorio");
+      return;
+    }
+    const dominioIds = [...newGiro.dominiosRelacionados];
+    try {
+      const creado = await crearGiro.mutateAsync(
+        toApiGiro({ ...newGiro, codigo: siguienteCodigo() }),
+      );
+      const giroId = creado?.id ?? creado?.idGiroComercial ?? null;
+      let fallaronAsociaciones = false;
+      if (giroId) {
+        for (const dominioId of dominioIds) {
+          try {
+            await asociarDominio.mutateAsync({ giroId, dominioId });
+          } catch {
+            fallaronAsociaciones = true;
+          }
+        }
+        invalidarDominiosGiro(giroId);
+      }
+      toast.success('Giro comercial registrado');
+      if (fallaronAsociaciones) {
+        toast.error('El giro se creó, pero algunos dominios no se pudieron asociar');
+      }
+      setNewGiro(NUEVO_GIRO);
+      setIsCreateDialogOpen(false);
+    } catch (e) {
+      toast.error(e.message || 'No se pudo registrar el giro');
+    }
+  };
+
+  const handleEditGiro = async () => {
+    if (!editingGiro) return;
+    if (!String(editingGiro.nombreGiro || "").trim()) {
+      toast.error("El nombre del giro es obligatorio");
+      return;
+    }
+    const giroId = editingGiro.id;
+    const payload = toApiGiro(editingGiro);
+    if (!payload.codigo) delete payload.codigo;
+    try {
+      await actualizarGiro.mutateAsync({ id: giroId, payload });
+
+      const originales = dominiosOriginales.current;
+      const agregados = dominiosSeleccionados.filter(
+        (dominioId) => !originales.includes(dominioId),
+      );
+      const quitados = originales.filter(
+        (dominioId) => !dominiosSeleccionados.includes(dominioId),
+      );
+
+      for (const dominioId of agregados) {
+        await asociarDominio.mutateAsync({ giroId, dominioId });
+      }
+      for (const dominioId of quitados) {
+        await desasociarDominio.mutateAsync({ giroId, dominioId });
+      }
+
+      invalidarDominiosGiro(giroId);
+      toast.success('Giro comercial actualizado');
       setEditingGiro(null);
       setIsEditDialogOpen(false);
+    } catch (e) {
+      toast.error(e.message || 'No se pudo actualizar el giro');
     }
   };
 
@@ -227,63 +329,73 @@ const GirosComerciales = () => {
   };
 
   const handleDeleteConfirm = () => {
-    if (deletingGiro) {
-      setGiros(giros.filter((giro) => giro.id !== deletingGiro.id));
-      setIsDeleteDialogOpen(false);
-      setDeletingGiro(null);
-    }
+    if (!deletingGiro) return;
+    eliminarGiro.mutate(deletingGiro.id, {
+      onSuccess: () => {
+        toast.success('Giro comercial desactivado');
+        setIsDeleteDialogOpen(false);
+        setDeletingGiro(null);
+      },
+      onError: (e) => toast.error(e.message || 'No se pudo desactivar el giro'),
+    });
   };
 
-  const handleToggleStatus = (id) => {
-    setGiros(giros.map((giro) => (giro.id === id ? { ...giro, activo: !giro.activo } : giro)));
+  const handleToggleStatus = (giro) => {
+    const payload = toApiGiro({ ...giro, activo: !giro.activo });
+    if (!payload.codigo) delete payload.codigo;
+    actualizarGiro.mutate(
+      { id: giro.id, payload },
+      {
+        onSuccess: () =>
+          toast.success(giro.activo ? 'Giro comercial desactivado' : 'Giro comercial activado'),
+        onError: (e) => toast.error(e.message || 'No se pudo cambiar el estado'),
+      },
+    );
   };
 
-  const handleToggleDominio = (dominio) => {
-    const isSelected = newGiro.dominiosRelacionados.includes(dominio);
-    if (isSelected) {
-      setNewGiro({
-        ...newGiro,
-        dominiosRelacionados: newGiro.dominiosRelacionados.filter(d => d !== dominio)
-      });
-    } else {
-      setNewGiro({
-        ...newGiro,
-        dominiosRelacionados: [...newGiro.dominiosRelacionados, dominio]
-      });
-    }
+  const handleToggleDominio = (dominioId) => {
+    setNewGiro((actual) => ({
+      ...actual,
+      dominiosRelacionados: actual.dominiosRelacionados.includes(dominioId)
+        ? actual.dominiosRelacionados.filter((id) => id !== dominioId)
+        : [...actual.dominiosRelacionados, dominioId],
+    }));
   };
 
-  const handleToggleDominioEdit = (dominio) => {
-    const isSelected = (editingGiro.dominiosRelacionados || []).includes(dominio);
-    if (isSelected) {
-      setEditingGiro({
-        ...editingGiro,
-        dominiosRelacionados: (editingGiro.dominiosRelacionados || []).filter(d => d !== dominio)
-      });
-    } else {
-      setEditingGiro({
-        ...editingGiro,
-        dominiosRelacionados: [...(editingGiro.dominiosRelacionados || []), dominio]
-      });
-    }
+  const handleToggleDominioEdit = (dominioId) => {
+    setDominiosSeleccionados((actual) =>
+      actual.includes(dominioId)
+        ? actual.filter((id) => id !== dominioId)
+        : [...actual, dominioId],
+    );
   };
 
   const handleNavigation = (path) => {
     navigate(path);
   };
 
-  const renderBadge = (badge) => {
-    const colorClasses = {
-      orange: "bg-orange-100 text-orange-800",
-      blue: "bg-blue-100 text-blue-800",
-      green: "bg-green-100 text-green-800"
-    };
-
-    return (
-      <span className={`inline-flex items-center px-1.5 py-0.5 rounded-full text-xs font-medium ${colorClasses[badge.color]}`}>
-        {badge.value}
-      </span>
+  const exportarCsv = () => {
+    if (filteredGiros.length === 0) {
+      toast.error("No hay giros para exportar");
+      return;
+    }
+    descargarCsv(
+      [
+        ["ID", "Código", "Giro comercial", "Descripción", "Dominios asociados", "Dominios activos", "Estado", "Fecha de registro"],
+        ...filteredGiros.map((giro) => [
+          giro.id,
+          giro.codigo,
+          giro.nombreGiro,
+          giro.descripcion,
+          giro.totalDominios,
+          giro.totalDominiosActivos,
+          giro.activo ? "Activo" : "Inactivo",
+          giro.fechaCreacion,
+        ]),
+      ],
+      "giros-comerciales.csv",
     );
+    toast.success(`${filteredGiros.length} giro(s) exportado(s)`);
   };
 
   return (
@@ -332,7 +444,21 @@ const GirosComerciales = () => {
 
           {/* Statistics Cards */}
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3 mb-4">
-            <Card className="border border-gray-200 bg-white hover:shadow-md transition-all duration-200 shadow-sm">
+            <Card
+              role="button"
+              tabIndex={0}
+              title="Mostrar todos los giros"
+              onClick={() => setFiltroEstado("todos")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setFiltroEstado("todos");
+                }
+              }}
+              className={`cursor-pointer border border-gray-200 bg-white hover:shadow-md transition-all duration-200 shadow-sm ${
+                filtroEstado === "todos" ? "ring-2 ring-gray-300" : ""
+              }`}
+            >
               <CardHeader className="pb-1 pt-2 px-3">
                 <div className="flex items-center gap-2 mb-1">
                   <div className="w-6 h-6 bg-gray-100 rounded flex items-center justify-center flex-shrink-0">
@@ -351,7 +477,21 @@ const GirosComerciales = () => {
               </CardContent>
             </Card>
 
-            <Card className="border border-gray-200 bg-white hover:shadow-md transition-all duration-200 shadow-sm">
+            <Card
+              role="button"
+              tabIndex={0}
+              title="Filtrar giros activos"
+              onClick={() => setFiltroEstado("activos")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setFiltroEstado("activos");
+                }
+              }}
+              className={`cursor-pointer border border-gray-200 bg-white hover:shadow-md transition-all duration-200 shadow-sm ${
+                filtroEstado === "activos" ? "ring-2 ring-green-300" : ""
+              }`}
+            >
               <CardHeader className="pb-1 pt-2 px-3">
                 <div className="flex items-center gap-2 mb-1">
                   <div className="w-6 h-6 bg-green-100 rounded flex items-center justify-center flex-shrink-0">
@@ -370,7 +510,21 @@ const GirosComerciales = () => {
               </CardContent>
             </Card>
 
-            <Card className="border border-gray-200 bg-white hover:shadow-md transition-all duration-200 shadow-sm">
+            <Card
+              role="button"
+              tabIndex={0}
+              title="Filtrar giros inactivos"
+              onClick={() => setFiltroEstado("inactivos")}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" || e.key === " ") {
+                  e.preventDefault();
+                  setFiltroEstado("inactivos");
+                }
+              }}
+              className={`cursor-pointer border border-gray-200 bg-white hover:shadow-md transition-all duration-200 shadow-sm ${
+                filtroEstado === "inactivos" ? "ring-2 ring-red-300" : ""
+              }`}
+            >
               <CardHeader className="pb-1 pt-2 px-3">
                 <div className="flex items-center gap-2 mb-1">
                   <div className="w-6 h-6 bg-red-100 rounded flex items-center justify-center flex-shrink-0">
@@ -389,7 +543,10 @@ const GirosComerciales = () => {
               </CardContent>
             </Card>
 
-            <Card className="border border-gray-200 bg-white hover:shadow-md transition-all duration-200 shadow-sm">
+            <Card
+              title="Porcentaje de giros activos sobre el total"
+              className="border border-gray-200 bg-white shadow-sm"
+            >
               <CardHeader className="pb-1 pt-2 px-3">
                 <div className="flex items-center gap-2 mb-1">
                   <div className="w-6 h-6 bg-blue-100 rounded flex items-center justify-center flex-shrink-0">
@@ -422,7 +579,7 @@ const GirosComerciales = () => {
                       Registro de Giros Comerciales
                     </CardTitle>
                     <CardDescription className="text-xs text-gray-500">
-                      Listado completo de sectores económicos registrados en el sistema
+                      {filteredGiros.length} de {giros.length} giro(s) · sectores económicos registrados
                     </CardDescription>
                   </div>
                 </div>
@@ -437,10 +594,47 @@ const GirosComerciales = () => {
                       className="pl-10 pr-3 py-1 border border-gray-300 rounded-md text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 w-full sm:w-64"
                     />
                   </div>
+                  <select
+                    value={filtroEstado}
+                    onChange={(e) => setFiltroEstado(e.target.value)}
+                    className="py-1 px-2 text-sm border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500"
+                    title="Filtrar por estado"
+                  >
+                    <option value="todos">Todos los estados</option>
+                    <option value="activos">Activos</option>
+                    <option value="inactivos">Inactivos</option>
+                  </select>
+                  <button
+                    type="button"
+                    onClick={exportarCsv}
+                    className="inline-flex items-center gap-1 py-1 px-2 text-sm border border-gray-300 rounded-md bg-white hover:bg-gray-50"
+                    title="Exportar el listado filtrado a CSV"
+                  >
+                    <Download className="h-4 w-4" />
+                    CSV
+                  </button>
                 </div>
               </div>
             </CardHeader>
             <CardContent className="pt-0 pb-2 px-3">
+              {isError && (
+                <div className="m-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  <AlertCircle className="h-4 w-4" />
+                  No se pudieron cargar los giros comerciales{error?.message ? `: ${error.message}` : '.'}
+                  <button onClick={() => refetch()} className="underline font-medium">
+                    Reintentar
+                  </button>
+                </div>
+              )}
+
+              {isLoading && (
+                <div className="flex items-center justify-center gap-2 py-16 text-gray-500">
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                  <span className="text-sm">Cargando giros comerciales…</span>
+                </div>
+              )}
+
+              {!isLoading && !isError && (
               <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead>
@@ -479,7 +673,7 @@ const GirosComerciales = () => {
                         </td>
                         <td className="py-2 px-2">
                           <span className="text-xs text-gray-600">
-                            GC{giro.id.toString().padStart(3, "0")}
+                            {giro.codigo || `GC${giro.id.toString().padStart(3, "0")}`}
                           </span>
                         </td>
                         <td className="py-2 px-2">
@@ -495,7 +689,7 @@ const GirosComerciales = () => {
                               <input
                                 type="checkbox"
                                 checked={giro.activo}
-                                onChange={() => handleToggleStatus(giro.id)}
+                                onChange={() => handleToggleStatus(giro)}
                                 className="sr-only peer"
                               />
                               <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
@@ -515,10 +709,7 @@ const GirosComerciales = () => {
                               <Eye className="h-4 w-4" />
                             </button>
                             <button
-                              onClick={() => {
-                                setEditingGiro(giro);
-                                setIsEditDialogOpen(true);
-                              }}
+                              onClick={() => abrirEdicion(giro)}
                               className="p-1 text-green-600 hover:text-green-700 hover:bg-green-50 rounded transition-colors"
                               title="Editar"
                             >
@@ -526,8 +717,9 @@ const GirosComerciales = () => {
                             </button>
                             <button
                               onClick={() => handleDeleteClick(giro)}
-                              className="p-1 text-red-600 hover:text-red-700 hover:bg-red-50 rounded transition-colors"
-                              title="Eliminar"
+                              disabled={!giro.activo}
+                              className="p-1 text-red-600 hover:text-red-700 hover:bg-red-50 rounded transition-colors disabled:opacity-30 disabled:cursor-not-allowed"
+                              title={giro.activo ? "Desactivar (baja lógica)" : "El giro ya está inactivo"}
                             >
                               <Trash2 className="h-4 w-4" />
                             </button>
@@ -535,9 +727,36 @@ const GirosComerciales = () => {
                         </td>
                       </tr>
                     ))}
+                    {currentGiros.length === 0 && (
+                      <tr>
+                        <td colSpan={6} className="py-8 text-center">
+                          <div className="flex flex-col items-center justify-center text-gray-400">
+                            <Briefcase className="h-10 w-10 mb-2" />
+                            <p className="text-xs">
+                              {searchTerm || filtroEstado !== "todos"
+                                ? 'No hay giros que coincidan con el filtro'
+                                : 'No hay giros comerciales registrados'}
+                            </p>
+                            {(searchTerm || filtroEstado !== "todos") && (
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  setSearchTerm("");
+                                  setFiltroEstado("todos");
+                                }}
+                                className="mt-2 text-xs text-blue-600 underline"
+                              >
+                                Limpiar filtros
+                              </button>
+                            )}
+                          </div>
+                        </td>
+                      </tr>
+                    )}
                   </tbody>
                 </table>
               </div>
+              )}
             </CardContent>
           </Card>
 
@@ -674,15 +893,15 @@ const GirosComerciales = () => {
                     <div className="flex items-center gap-3">
                       <Building className="h-4 w-4 text-gray-400" />
                       <div>
-                        <span className="text-sm text-gray-500">Empresas Asociadas:</span>
-                        <span className="ml-2 font-medium text-blue-600">{selectedGiroInfo.empresasAsociadas}</span>
+                        <span className="text-sm text-gray-500">Dominios Asociados:</span>
+                        <span className="ml-2 font-medium text-blue-600">{selectedGiroInfo.totalDominios}</span>
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
                       <Activity className="h-4 w-4 text-gray-400" />
                       <div>
-                        <span className="text-sm text-gray-500">Dominios Relacionados:</span>
-                        <span className="ml-2 font-medium">{selectedGiroInfo.dominiosRelacionados.length}</span>
+                        <span className="text-sm text-gray-500">Dominios Activos:</span>
+                        <span className="ml-2 font-medium">{selectedGiroInfo.totalDominiosActivos}</span>
                       </div>
                     </div>
                   </div>
@@ -690,23 +909,48 @@ const GirosComerciales = () => {
               </div>
 
               {/* Dominios Relacionados */}
-              {selectedGiroInfo.dominiosRelacionados && selectedGiroInfo.dominiosRelacionados.length > 0 && (
+              {dominiosGiroId && (
                 <div className="mt-6">
                   <div className="flex items-center gap-2 mb-4">
                     <Briefcase className="h-5 w-5 text-purple-600" />
                     <h3 className="text-lg font-semibold text-gray-900">Dominios Relacionados</h3>
                   </div>
                   <div className="bg-gray-50 rounded-lg p-4">
-                    <div className="flex flex-wrap gap-2">
-                      {selectedGiroInfo.dominiosRelacionados.map((dominio, index) => (
-                        <span 
-                          key={index}
-                          className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-blue-100 text-blue-800"
+                    {cargandoDominiosGiro ? (
+                      <div className="flex items-center gap-2 text-sm text-gray-500">
+                        <Loader2 className="h-4 w-4 animate-spin" />
+                        Cargando dominios asociados...
+                      </div>
+                    ) : errorDominiosGiro ? (
+                      <div className="flex flex-wrap items-center gap-2 text-sm text-red-600">
+                        <AlertCircle className="h-4 w-4" />
+                        {errorDominiosGiroDetalle?.message || 'No se pudieron cargar los dominios asociados'}
+                        <button
+                          onClick={() => refetchDominiosGiro()}
+                          className="flex items-center gap-1 px-2 py-1 text-xs border border-gray-300 rounded hover:bg-white transition-colors"
                         >
-                          {dominio}
-                        </span>
-                      ))}
-                    </div>
+                          <RefreshCw className="h-3 w-3" />
+                          Reintentar
+                        </button>
+                      </div>
+                    ) : (
+                      dominiosAsociados.length === 0 ? (
+                        <p className="text-sm text-gray-600">
+                          Este giro todavía no tiene dominios asociados.
+                        </p>
+                      ) : (
+                        <div className="flex flex-wrap gap-2">
+                          {dominiosAsociados.map((dominio) => (
+                            <span
+                              key={dominio.id ?? dominio.nombreDominio}
+                              className="inline-flex items-center px-3 py-1 rounded-full text-sm font-medium bg-blue-100 text-blue-800"
+                            >
+                              {dominio.nombreDominio}
+                            </span>
+                          ))}
+                        </div>
+                      )
+                    )}
                   </div>
                 </div>
               )}
@@ -720,16 +964,26 @@ const GirosComerciales = () => {
                 <div className="bg-gray-50 rounded-lg p-4">
                   <p className="text-sm text-gray-600 leading-relaxed">
                     El giro comercial <strong>{selectedGiroInfo.nombreGiro}</strong> agrupa empresas y organizaciones 
-                    del sector económico correspondiente. {selectedGiroInfo.descripcion} Este giro cuenta con 
-                    {selectedGiroInfo.empresasAsociadas} empresas asociadas activas en el sistema y está vinculado 
-                    a {selectedGiroInfo.dominiosRelacionados.length} dominios web corporativos.
+                    del sector económico correspondiente. {selectedGiroInfo.descripcion} Este giro está vinculado 
+                    a {selectedGiroInfo.totalDominios} dominios web corporativos, de los cuales 
+                    {selectedGiroInfo.totalDominiosActivos} están activos en el sistema.
                   </p>
                 </div>
               </div>
             </div>
 
             {/* Footer del Modal */}
-            <div className="flex-shrink-0 px-6 py-4 bg-gray-50 border-t border-gray-200 flex justify-end">
+            <div className="flex-shrink-0 px-6 py-4 bg-gray-50 border-t border-gray-200 flex justify-end gap-3">
+              <button
+                onClick={() => {
+                  setShowInfoModal(false);
+                  abrirEdicion(selectedGiroInfo);
+                }}
+                className="px-6 py-2.5 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium inline-flex items-center gap-2"
+              >
+                <Edit className="h-4 w-4" />
+                Editar giro y dominios
+              </button>
               <button
                 onClick={() => setShowInfoModal(false)}
                 className="px-6 py-2.5 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors font-medium"
@@ -750,17 +1004,17 @@ const GirosComerciales = () => {
                 <AlertCircle className="h-6 w-6 text-red-600" />
               </div>
               <div>
-                <h3 className="text-lg font-semibold text-gray-900">Eliminar Giro Comercial</h3>
-                <p className="text-sm text-gray-600">Esta acción no se puede deshacer</p>
+                <h3 className="text-lg font-semibold text-gray-900">Desactivar Giro Comercial</h3>
+                <p className="text-sm text-gray-600">Baja lógica: puedes reactivarlo después</p>
               </div>
             </div>
             
             <div className="bg-red-50 border border-red-200 rounded-lg p-4 mb-6">
               <p className="text-sm text-gray-700">
-                ¿Está seguro que desea eliminar el giro comercial <strong className="text-red-700">{deletingGiro.nombreGiro}</strong>?
+                ¿Deseas desactivar el giro comercial <strong className="text-red-700">{deletingGiro.nombreGiro}</strong>?
               </p>
               <p className="text-xs text-gray-600 mt-2">
-                Se eliminará toda la información asociada incluyendo estadísticas y relaciones con empresas.
+                El giro quedará inactivo (baja lógica); las relaciones con dominios se conservan en el sistema.
               </p>
             </div>
             
@@ -773,9 +1027,10 @@ const GirosComerciales = () => {
               </button>
               <button
                 onClick={handleDeleteConfirm}
-                className="flex-1 px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors"
+                disabled={eliminarGiro.isPending}
+                className="flex-1 px-4 py-2 bg-red-600 text-white rounded-md hover:bg-red-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
-                Eliminar Giro
+                {eliminarGiro.isPending ? "Desactivando…" : "Desactivar Giro"}
               </button>
             </div>
           </div>
@@ -785,9 +1040,19 @@ const GirosComerciales = () => {
       {isCreateDialogOpen && (
         <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50">
           <div className="bg-white rounded-lg p-6 w-full max-w-md mx-4">
-            <div className="flex items-center gap-2 mb-4">
-              <Briefcase className="h-5 w-5" />
-              <h3 className="text-lg font-semibold">Nuevo Giro Comercial</h3>
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <Briefcase className="h-5 w-5" />
+                <h3 className="text-lg font-semibold">Nuevo Giro Comercial</h3>
+              </div>
+              <button
+                type="button"
+                onClick={() => setIsCreateDialogOpen(false)}
+                className="p-1 text-gray-400 hover:text-gray-600 rounded"
+                title="Cerrar"
+              >
+                <X className="h-5 w-5" />
+              </button>
             </div>
             <p className="text-sm text-gray-600 mb-4">Complete la información del nuevo giro comercial</p>
             
@@ -812,16 +1077,10 @@ const GirosComerciales = () => {
                   className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
               </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Empresas Asociadas</label>
-                <input
-                  type="number"
-                  value={newGiro.empresasAsociadas}
-                  onChange={(e) => setNewGiro({ ...newGiro, empresasAsociadas: parseInt(e.target.value) || 0 })}
-                  placeholder="0"
-                  min="0"
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                />
+              <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                <span className="font-medium">Empresas asociadas:</span>{" "}
+                {newGiro.dominiosRelacionados.length}. El servidor calcula este número a partir de los
+                dominios vinculados al giro.
               </div>
               <div className="relative" ref={dropdownRef}>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Dominios Relacionados</label>
@@ -842,37 +1101,48 @@ const GirosComerciales = () => {
                   </button>
                   {isDropdownOpen && (
                     <div className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-md shadow-lg max-h-40 overflow-y-auto">
-                      {dominiosDisponibles.map((dominio) => (
-                        <label
-                          key={dominio}
-                          className="flex items-center px-3 py-2 hover:bg-gray-50 cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={newGiro.dominiosRelacionados.includes(dominio)}
-                            onChange={() => handleToggleDominio(dominio)}
-                            className="mr-2 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                          />
-                          <span className="text-sm text-gray-700">{dominio}</span>
-                          {newGiro.dominiosRelacionados.includes(dominio) && (
-                            <Check className="ml-auto h-4 w-4 text-blue-600" />
-                          )}
-                        </label>
-                      ))}
+                      {cargandoCatalogoDominios ? (
+                        <div className="flex items-center gap-2 px-3 py-2 text-xs text-gray-500">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Cargando dominios...
+                        </div>
+                      ) : dominiosCatalogo.length === 0 ? (
+                        <div className="px-3 py-2 text-xs text-gray-500">
+                          No hay dominios disponibles
+                        </div>
+                      ) : (
+                        dominiosCatalogo.map((dominio) => (
+                          <label
+                            key={dominio.id}
+                            className="flex items-center px-3 py-2 hover:bg-gray-50 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={newGiro.dominiosRelacionados.includes(dominio.id)}
+                              onChange={() => handleToggleDominio(dominio.id)}
+                              className="mr-2 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                            />
+                            <span className="text-sm text-gray-700">{dominio.nombreDominio}</span>
+                            {newGiro.dominiosRelacionados.includes(dominio.id) && (
+                              <Check className="ml-auto h-4 w-4 text-blue-600" />
+                            )}
+                          </label>
+                        ))
+                      )}
                     </div>
                   )}
                 </div>
                 {newGiro.dominiosRelacionados.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {newGiro.dominiosRelacionados.map((dominio) => (
+                    {newGiro.dominiosRelacionados.map((dominioId) => (
                       <span
-                        key={dominio}
+                        key={dominioId}
                         className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800"
                       >
-                        {dominio}
+                        {nombreDominioDe(dominioId)}
                         <button
                           type="button"
-                          onClick={() => handleToggleDominio(dominio)}
+                          onClick={() => handleToggleDominio(dominioId)}
                           className="ml-1 hover:text-blue-900"
                         >
                           <X className="h-3 w-3" />
@@ -905,7 +1175,8 @@ const GirosComerciales = () => {
               </button>
               <button
                 onClick={handleCreateGiro}
-                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors"
+                disabled={crearGiro.isPending}
+                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 Registrar Giro
               </button>
@@ -943,16 +1214,10 @@ const GirosComerciales = () => {
                   className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
                 />
               </div>
-              <div>
-                <label className="block text-sm font-medium text-gray-700 mb-1">Empresas Asociadas</label>
-                <input
-                  type="number"
-                  value={editingGiro.empresasAsociadas || 0}
-                  onChange={(e) => setEditingGiro({ ...editingGiro, empresasAsociadas: parseInt(e.target.value) || 0 })}
-                  placeholder="0"
-                  min="0"
-                  className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500"
-                />
+              <div className="rounded-md border border-blue-100 bg-blue-50 px-3 py-2 text-xs text-blue-800">
+                <span className="font-medium">Empresas asociadas:</span>{" "}
+                {editingGiro.totalDominios ?? editingGiro.empresasAsociadas ?? 0}. El servidor calcula
+                este número a partir de los dominios vinculados al giro.
               </div>
               <div className="relative" ref={editDropdownRef}>
                 <label className="block text-sm font-medium text-gray-700 mb-1">Dominios Relacionados</label>
@@ -963,8 +1228,8 @@ const GirosComerciales = () => {
                     className="w-full px-3 py-2 border border-gray-300 rounded-md focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-blue-500 bg-white text-left flex items-center justify-between"
                   >
                     <span className="text-sm text-gray-700">
-                      {(editingGiro.dominiosRelacionados || []).length > 0 
-                        ? `${(editingGiro.dominiosRelacionados || []).length} dominio(s) seleccionado(s)`
+                      {dominiosSeleccionados.length > 0
+                        ? `${dominiosSeleccionados.length} dominio(s) seleccionado(s)`
                         : 'Seleccione dominios...'}
                     </span>
                     <ChevronDown className={`h-4 w-4 text-gray-400 transition-transform ${
@@ -973,37 +1238,61 @@ const GirosComerciales = () => {
                   </button>
                   {isEditDropdownOpen && (
                     <div className="absolute z-50 w-full mt-1 bg-white border border-gray-300 rounded-md shadow-lg max-h-40 overflow-y-auto">
-                      {dominiosDisponibles.map((dominio) => (
-                        <label
-                          key={dominio}
-                          className="flex items-center px-3 py-2 hover:bg-gray-50 cursor-pointer"
-                        >
-                          <input
-                            type="checkbox"
-                            checked={(editingGiro.dominiosRelacionados || []).includes(dominio)}
-                            onChange={() => handleToggleDominioEdit(dominio)}
-                            className="mr-2 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
-                          />
-                          <span className="text-sm text-gray-700">{dominio}</span>
-                          {(editingGiro.dominiosRelacionados || []).includes(dominio) && (
-                            <Check className="ml-auto h-4 w-4 text-blue-600" />
-                          )}
-                        </label>
-                      ))}
+                      {cargandoDominiosGiro ? (
+                        <div className="flex items-center gap-2 px-3 py-2 text-xs text-gray-500">
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                          Cargando dominios asociados...
+                        </div>
+                      ) : errorDominiosGiro ? (
+                        <div className="flex items-center gap-2 px-3 py-2 text-xs text-red-600">
+                          <AlertCircle className="h-3 w-3" />
+                          No se pudieron cargar los dominios
+                          <button
+                            type="button"
+                            onClick={() => refetchDominiosGiro()}
+                            className="ml-auto flex items-center gap-1 px-2 py-0.5 border border-gray-300 rounded hover:bg-white"
+                          >
+                            <RefreshCw className="h-3 w-3" />
+                            Reintentar
+                          </button>
+                        </div>
+                      ) : dominiosCatalogo.length === 0 ? (
+                        <div className="px-3 py-2 text-xs text-gray-500">
+                          No hay dominios disponibles
+                        </div>
+                      ) : (
+                        dominiosCatalogo.map((dominio) => (
+                          <label
+                            key={dominio.id}
+                            className="flex items-center px-3 py-2 hover:bg-gray-50 cursor-pointer"
+                          >
+                            <input
+                              type="checkbox"
+                              checked={dominiosSeleccionados.includes(dominio.id)}
+                              onChange={() => handleToggleDominioEdit(dominio.id)}
+                              className="mr-2 h-4 w-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500"
+                            />
+                            <span className="text-sm text-gray-700">{dominio.nombreDominio}</span>
+                            {dominiosSeleccionados.includes(dominio.id) && (
+                              <Check className="ml-auto h-4 w-4 text-blue-600" />
+                            )}
+                          </label>
+                        ))
+                      )}
                     </div>
                   )}
                 </div>
-                {(editingGiro.dominiosRelacionados || []).length > 0 && (
+                {dominiosSeleccionados.length > 0 && (
                   <div className="mt-2 flex flex-wrap gap-1">
-                    {(editingGiro.dominiosRelacionados || []).map((dominio) => (
+                    {dominiosSeleccionados.map((dominioId) => (
                       <span
-                        key={dominio}
+                        key={dominioId}
                         className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800"
                       >
-                        {dominio}
+                        {nombreDominioDe(dominioId)}
                         <button
                           type="button"
-                          onClick={() => handleToggleDominioEdit(dominio)}
+                          onClick={() => handleToggleDominioEdit(dominioId)}
                           className="ml-1 hover:text-blue-900"
                         >
                           <X className="h-3 w-3" />
@@ -1036,7 +1325,8 @@ const GirosComerciales = () => {
               </button>
               <button
                 onClick={handleEditGiro}
-                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors"
+                disabled={actualizarGiro.isPending}
+                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
               >
                 Actualizar Giro
               </button>
@@ -1057,7 +1347,7 @@ const GirosComerciales = () => {
                 </div>
                 <div>
                   <h2 className="text-lg font-bold">{selectedGiroEmpresas.nombreGiro}</h2>
-                  <p className="text-sm text-blue-100">Empresas asociadas al giro comercial</p>
+                  <p className="text-sm text-blue-100">Dominios asociados al giro comercial</p>
                 </div>
               </div>
               <button
@@ -1073,8 +1363,21 @@ const GirosComerciales = () => {
             <div className="flex-1 overflow-y-auto p-6">
               <div className="mb-4">
                 <h3 className="text-sm font-semibold text-gray-700 mb-2">
-                  Total de Empresas: {empresasPorGiro[selectedGiroEmpresas.id]?.length || 0}
+                  Total de Dominios: {dominiosAsociados.length}
                 </h3>
+                {errorDominiosGiro && (
+                  <div className="flex items-center gap-2 text-xs text-red-600">
+                    <AlertCircle className="h-4 w-4" />
+                    {errorDominiosGiroDetalle?.message || 'No se pudieron cargar los dominios asociados'}
+                    <button
+                      onClick={() => refetchDominiosGiro()}
+                      className="flex items-center gap-1 px-2 py-0.5 border border-gray-300 rounded hover:bg-gray-50 transition-colors"
+                    >
+                      <RefreshCw className="h-3 w-3" />
+                      Reintentar
+                    </button>
+                  </div>
+                )}
               </div>
 
               {/* Tabla */}
@@ -1089,30 +1392,40 @@ const GirosComerciales = () => {
                     </tr>
                   </thead>
                   <tbody>
-                    {empresasPorGiro[selectedGiroEmpresas.id]?.map((empresa) => (
-                      <tr key={empresa.id} className="border-b border-gray-100 hover:bg-gray-50">
+                    {dominiosAsociados.map((dominio) => (
+                      <tr key={dominio.id ?? dominio.nombreDominio} className="border-b border-gray-100 hover:bg-gray-50">
                         <td className="py-3 px-4">
-                          <span className="text-sm font-medium text-gray-900">{empresa.nombre}</span>
+                          <span className="text-sm font-medium text-gray-900">{dominio.nombreDominio}</span>
                         </td>
                         <td className="py-3 px-4">
                           <span className="inline-flex items-center px-2 py-1 rounded-full text-xs font-medium bg-blue-100 text-blue-800">
-                            {empresa.categoria}
+                            {dominio.categoria}
                           </span>
                         </td>
                         <td className="py-3 px-4">
-                          <span className="text-sm text-gray-600">{empresa.fechaCreacion}</span>
+                          <span className="text-sm text-gray-600">{dominio.fechaCreacion}</span>
                         </td>
                         <td className="py-3 px-4">
-                          <span className="text-sm text-gray-600">{empresa.fechaVencimiento}</span>
+                          <span className="text-sm text-gray-600">{dominio.fechaVencimiento}</span>
                         </td>
                       </tr>
                     ))}
-                    {(!empresasPorGiro[selectedGiroEmpresas.id] || empresasPorGiro[selectedGiroEmpresas.id].length === 0) && (
+                    {cargandoDominiosGiro && (
+                      <tr>
+                        <td colSpan="4" className="py-8 text-center">
+                          <div className="flex flex-col items-center justify-center text-gray-400">
+                            <Loader2 className="h-10 w-10 mb-2 animate-spin" />
+                            <p className="text-sm">Cargando dominios asociados...</p>
+                          </div>
+                        </td>
+                      </tr>
+                    )}
+                    {!cargandoDominiosGiro && dominiosAsociados.length === 0 && (
                       <tr>
                         <td colSpan="4" className="py-8 text-center">
                           <div className="flex flex-col items-center justify-center text-gray-400">
                             <Building className="h-12 w-12 mb-2" />
-                            <p className="text-sm">No hay empresas asociadas a este giro</p>
+                            <p className="text-sm">No hay dominios asociados a este giro</p>
                           </div>
                         </td>
                       </tr>

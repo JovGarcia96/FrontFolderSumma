@@ -1,4 +1,4 @@
-import React, { useState, useCallback, useMemo } from 'react';
+import React, { useState, useCallback, useEffect, useMemo } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
@@ -25,8 +25,21 @@ import {
   FileText,
   Phone,
   Mail,
-  MapPin
+  MapPin,
+  Loader2,
+  AlertCircle,
+  Search,
+  RefreshCw,
+  Ban,
+  Power
 } from 'lucide-react';
+import toast from 'react-hot-toast';
+import { useBancos } from '../../hooks/queries';
+import { adaptBanco, toApiBanco } from '../../apis/adapters';
+import { bancosService } from '../../apis/services/catalogos';
+import useApiMutation from '../../hooks/useApiMutation';
+import { queryKeys } from '../../query/queryClient';
+import { normalizarTexto } from '../../utils/format';
 
 // Importar iconos de bancos con nombres exactos
 import banorteIcon from '../../assets/logos/banorte.png';
@@ -40,6 +53,20 @@ import santanderIcon from '../../assets/logos/santander.jpg';
 import scotiabankIcon from '../../assets/logos/scotiabank.png';
 import aztecabankIcon from '../../assets/logos/bancoazteca.png';
 
+// Estado inicial del formulario (solo campos que acepta la API).
+const FORM_VACIO = {
+  nombreBanco: "",
+  codigoBanco: "",
+  descripcion: "",
+  direccion: "",
+  telefono: "",
+  email: "",
+  sitioWeb: "",
+  rfc: "",
+  representanteLegal: "",
+  activo: true,
+};
+
 // Componente de diálogo extraído 
 const CreateDialog = React.memo(({ 
   isOpen, 
@@ -47,7 +74,8 @@ const CreateDialog = React.memo(({
   formData, 
   onFormChange,
   onCreate,
-  isFormValid 
+  isFormValid,
+  isPending 
 }) => {
   if (!isOpen) return null;
 
@@ -233,10 +261,10 @@ const CreateDialog = React.memo(({
           </button>
           <button
             onClick={onCreate}
-            disabled={!isFormValid}
+            disabled={!isFormValid || isPending}
             className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
           >
-            Registrar Entidad
+            {isPending ? 'Registrando…' : 'Registrar Entidad'}
           </button>
         </div>
       </div>
@@ -251,7 +279,8 @@ const EditDialog = React.memo(({
   formData, 
   onFormChange,
   onUpdate,
-  isFormValid 
+  isFormValid,
+  isPending
 }) => {
   if (!isOpen) return null;
 
@@ -414,13 +443,17 @@ const EditDialog = React.memo(({
           <div className="flex items-center justify-between p-4 bg-gray-50 rounded-lg">
             <div>
               <label className="text-sm font-medium text-gray-700">Estado Operativo</label>
-              <p className="text-xs text-gray-500">Determina si la entidad está habilitada para operaciones</p>
+              <p className="text-xs text-gray-500">
+                El estado se cambia con el botón Desactivar de la tabla: la API de edición no
+                modifica el estado operativo.
+              </p>
             </div>
             <label className="relative inline-flex items-center cursor-pointer">
               <input
                 type="checkbox"
                 checked={formData.activo}
-                onChange={(e) => onFormChange('activo', e.target.checked)}
+                readOnly
+                disabled
                 className="sr-only peer"
               />
               <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
@@ -437,10 +470,10 @@ const EditDialog = React.memo(({
           </button>
           <button
             onClick={onUpdate}
-            disabled={!isFormValid}
+            disabled={!isFormValid || isPending}
             className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
           >
-            Actualizar Entidad
+            {isPending ? 'Actualizando…' : 'Actualizar Entidad'}
           </button>
         </div>
       </div>
@@ -449,7 +482,7 @@ const EditDialog = React.memo(({
 });
 
 // Componente de diálogo de eliminación extraído y memoizado
-const DeleteDialog = React.memo(({ isOpen, onClose, onDelete, deletingBanco }) => {
+const DeleteDialog = React.memo(({ isOpen, onClose, onDelete, deletingBanco, isPending }) => {
   if (!isOpen || !deletingBanco) return null;
 
   return (
@@ -460,7 +493,8 @@ const DeleteDialog = React.memo(({ isOpen, onClose, onDelete, deletingBanco }) =
         </h2>
         
         <p className="text-gray-600 text-sm mb-6">
-          Esta acción eliminará permanentemente la entidad bancaria "{deletingBanco.nombreBanco}" del sistema. Esta operación no se puede deshacer.
+          La entidad bancaria "{deletingBanco.nombreBanco}" quedará inactiva y dejará de estar
+          disponible para operaciones. Seguirá visible en el listado con el estado "Inactivo".
         </p>
         
         <div className="flex gap-3">
@@ -472,9 +506,10 @@ const DeleteDialog = React.memo(({ isOpen, onClose, onDelete, deletingBanco }) =
           </button>
           <button
             onClick={onDelete}
-            className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors"
+            disabled={isPending}
+            className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
           >
-            Eliminar Entidad
+            {isPending ? 'Desactivando…' : 'Desactivar Entidad'}
           </button>
         </div>
       </div>
@@ -485,83 +520,35 @@ const DeleteDialog = React.memo(({ isOpen, onClose, onDelete, deletingBanco }) =
 const Bank = () => {
   const navigate = useNavigate();
   
-  const [bancos, setBancos] = useState([
-    {
-      id: 1,
-      nombreBanco: "BBVA",
-      codigoBanco: "F001",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      icono: bbvaIcon,
-      direccion: "Av. Universidad 1200, Col. Xoco, Ciudad de México",
-      telefono: "+52 55 5621 3344",
-      email: "contacto@bbva.mx",
-      sitioWeb: "www.bbva.mx",
-      rfc: "BBV970519DU8",
-      representanteLegal: "Carlos Rodríguez Hernández",
-      descripcion: "Banco Bilbao Vizcaya Argentaria México"
-    },
-    {
-      id: 2,
-      nombreBanco: "SANTANDER",
-      codigoBanco: "F002",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      icono: santanderIcon,
-      direccion: "Av. Santa Fe 495, Col. Cruz Manca, Ciudad de México",
-      telefono: "+52 55 5269 6000",
-      email: "contacto@santander.mx",
-      sitioWeb: "www.santander.mx",
-      rfc: "SAN970519DU9",
-      representanteLegal: "María González López",
-      descripcion: "Banco Santander México S.A."
-    },
-    {
-      id: 3,
-      nombreBanco: "BANAMEX",
-      codigoBanco: "F003",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      icono: logoIcon,
-      direccion: "Av. Paseo de la Reforma 250, Col. Juárez, Ciudad de México",
-      telefono: "+52 55 1226 8000",
-      email: "contacto@banamex.mx",
-      sitioWeb: "www.banamex.mx",
-      rfc: "BAN970519DU0",
-      representanteLegal: "Patricia López Hernández",
-      descripcion: "Banco Nacional de México S.A."
-    },
-    {
-      id: 4,
-      nombreBanco: "BANORTE",
-      codigoBanco: "F004",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      icono: banorteIcon,
-      direccion: "Av. Insurgentes Sur 1602, Col. Crédito Constructor, Ciudad de México",
-      telefono: "+52 81 8319 5000",
-      email: "contacto@banorte.mx",
-      sitioWeb: "www.banorte.mx",
-      rfc: "BNO970519DU1",
-      representanteLegal: "Diego Herrera Campos",
-      descripcion: "Banco Mercantil del Norte S.A."
-    },
-    {
-      id: 5,
-      nombreBanco: "HSBC",
-      codigoBanco: "F005",
-      activo: false,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      icono: hsbcIcon,
-      direccion: "Av. Ejército Nacional 843, Col. Granada, Ciudad de México",
-      telefono: "+52 55 5721 2222",
-      email: "contacto@hsbc.mx",
-      sitioWeb: "www.hsbc.mx",
-      rfc: "HSB970519DU2",
-      representanteLegal: "Ana Martínez Ruiz",
-      descripcion: "HSBC México S.A."
-    },
-  ]);
+  // Catálogo general de bancos (GET /api/BancoCatalogo).
+  const {
+    data: bancosDto = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+    isFetching,
+  } = useBancos();
+
+  const bancos = useMemo(
+    () =>
+      (Array.isArray(bancosDto) ? bancosDto : []).map((dto, indice) =>
+        adaptBanco(dto, indice)
+      ),
+    [bancosDto]
+  );
+
+  // Mutaciones: cada una invalida la clave del catálogo para releer de la API.
+  const crearBanco = useApiMutation((payload) => bancosService.crear(payload), {
+    invalidate: [queryKeys.bancos],
+  });
+  const actualizarBanco = useApiMutation(
+    ({ id, payload }) => bancosService.actualizar(id, payload),
+    { invalidate: [queryKeys.bancos] }
+  );
+  const eliminarBanco = useApiMutation((id) => bancosService.eliminar(id), {
+    invalidate: [queryKeys.bancos],
+  });
 
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -570,14 +557,55 @@ const Bank = () => {
   const [selectedBancoInfo, setSelectedBancoInfo] = useState(null);
   const [editingBanco, setEditingBanco] = useState(null);
   const [deletingBanco, setDeletingBanco] = useState(null);
+  const [bancoAAlternar, setBancoAAlternar] = useState(null);
   const [currentPage, setCurrentPage] = useState(1);
+  const [busqueda, setBusqueda] = useState("");
+  const [filtroEstado, setFiltroEstado] = useState("todos");
+  const [orden, setOrden] = useState("nombre-asc");
   const itemsPerPage = 10;
 
+  // Búsqueda, filtro por estado y ordenamiento se aplican en memoria sobre la
+  // lista real que devuelve GET /api/BancoCatalogo.
+  const bancosFiltrados = useMemo(() => {
+    const termino = normalizarTexto(busqueda);
+    const lista = bancos.filter((banco) => {
+      if (filtroEstado === "activos" && !banco.activo) return false;
+      if (filtroEstado === "inactivos" && banco.activo) return false;
+      if (!termino) return true;
+      return [
+        banco.nombreBanco,
+        banco.codigoBanco,
+        banco.rfc,
+        banco.representanteLegal,
+        banco.descripcion,
+      ].some((valor) => normalizarTexto(valor || "").includes(termino));
+    });
+
+    const comparadores = {
+      "nombre-asc": (a, b) => a.nombreBanco.localeCompare(b.nombreBanco, "es"),
+      "nombre-desc": (a, b) => b.nombreBanco.localeCompare(a.nombreBanco, "es"),
+      codigo: (a, b) => a.codigoBanco.localeCompare(b.codigoBanco, "es"),
+      reciente: (a, b) => Number(b.id || 0) - Number(a.id || 0),
+    };
+
+    return [...lista].sort(comparadores[orden] || comparadores["nombre-asc"]);
+  }, [bancos, busqueda, filtroEstado, orden]);
+
   // Funciones para paginación
-  const totalPages = Math.ceil(bancos.length / itemsPerPage);
+  const totalPages = Math.max(1, Math.ceil(bancosFiltrados.length / itemsPerPage));
   const startIndex = (currentPage - 1) * itemsPerPage;
   const endIndex = startIndex + itemsPerPage;
-  const currentBancos = bancos.slice(startIndex, endIndex);
+  const currentBancos = bancosFiltrados.slice(startIndex, endIndex);
+
+  // Cada cambio de filtro vuelve a la primera página y, si se elimina el último
+  // registro de una página, la paginación se ajusta para no quedar vacía.
+  useEffect(() => {
+    setCurrentPage(1);
+  }, [busqueda, filtroEstado, orden]);
+
+  useEffect(() => {
+    if (currentPage > totalPages) setCurrentPage(totalPages);
+  }, [currentPage, totalPages]);
 
   const goToPage = (page) => {
     const pageNum = Math.max(1, Math.min(page, totalPages));
@@ -678,18 +706,7 @@ const Bank = () => {
     return buttons;
   };
 
-  const [formData, setFormData] = useState({
-    nombreBanco: "",
-    codigoBanco: "",
-    descripcion: "",
-    direccion: "",
-    telefono: "",
-    email: "",
-    sitioWeb: "",
-    rfc: "",
-    representanteLegal: "",
-    activo: true,
-  });
+  const [formData, setFormData] = useState({ ...FORM_VACIO });
 
   // Función para manejar vista de información
   const handleViewInfo = (banco) => {
@@ -759,51 +776,30 @@ const Bank = () => {
   // Handlers de acciones memoizados
   const handleCreate = useCallback(() => {
     if (!formData.nombreBanco.trim()) {
-      alert("Por favor ingrese el nombre del banco");
+      toast.error("Por favor ingrese el nombre del banco");
       return;
     }
 
     if (!formData.codigoBanco.trim()) {
-      alert("Por favor ingrese el código de identificación");
+      toast.error("Por favor ingrese el código de identificación");
       return;
     }
 
     if (isCodigoDuplicado(formData.codigoBanco.trim())) {
-      alert("El código de identificación ya existe. Por favor ingrese uno diferente.");
+      toast.error("El código de identificación ya existe. Por favor ingrese uno diferente.");
       return;
     }
 
-    const newBanco = {
-      id: Math.max(...bancos.map((b) => b.id)) + 1,
-      nombreBanco: formData.nombreBanco.trim(),
-      codigoBanco: formData.codigoBanco.trim(),
-      descripcion: formData.descripcion.trim() || "Institución bancaria",
-      direccion: formData.direccion.trim() || "Dirección por definir",
-      telefono: formData.telefono.trim() || "+52 55 0000 0000",
-      email: formData.email.trim() || "contacto@banco.mx",
-      sitioWeb: formData.sitioWeb.trim() || "www.banco.mx",
-      rfc: formData.rfc.trim() || "BCO970519DU0",
-      representanteLegal: formData.representanteLegal.trim() || "Por definir",
-      activo: formData.activo,
-      fechaCreacion: new Date().toLocaleDateString('es-ES') + ', ' + new Date().toLocaleTimeString('es-ES', { hour12: false }),
-      icono: getBankIcon(formData.nombreBanco.trim())
-    };
-
-    setBancos(prev => [...prev, newBanco]);
-    setFormData({ 
-      nombreBanco: "", 
-      codigoBanco: "", 
-      descripcion: "",
-      direccion: "",
-      telefono: "",
-      email: "",
-      sitioWeb: "",
-      rfc: "",
-      representanteLegal: "",
-      activo: true 
+    crearBanco.mutate(toApiBanco(formData), {
+      onSuccess: () => {
+        toast.success("Banco registrado correctamente");
+        setFormData({ ...FORM_VACIO });
+        setIsCreateDialogOpen(false);
+      },
+      onError: (errorApi) =>
+        toast.error(errorApi?.message || "No se pudo registrar el banco"),
     });
-    setIsCreateDialogOpen(false);
-  }, [formData, bancos, isCodigoDuplicado, getBankIcon]);
+  }, [formData, isCodigoDuplicado, crearBanco]);
 
   const handleEdit = useCallback((banco) => {
     setEditingBanco(banco);
@@ -823,55 +819,37 @@ const Bank = () => {
   }, []);
 
   const handleUpdate = useCallback(() => {
+    if (!editingBanco) return;
+
     if (!formData.nombreBanco.trim()) {
-      alert("Por favor ingrese el nombre del banco");
+      toast.error("Por favor ingrese el nombre del banco");
       return;
     }
 
     if (!formData.codigoBanco.trim()) {
-      alert("Por favor ingrese el código de identificación");
+      toast.error("Por favor ingrese el código de identificación");
       return;
     }
 
-    if (isCodigoDuplicado(formData.codigoBanco.trim(), editingBanco?.id)) {
-      alert("El código de identificación ya existe. Por favor ingrese uno diferente.");
+    if (isCodigoDuplicado(formData.codigoBanco.trim(), editingBanco.id)) {
+      toast.error("El código de identificación ya existe. Por favor ingrese uno diferente.");
       return;
     }
 
-    setBancos(prev => prev.map(banco =>
-      banco.id === editingBanco.id
-        ? {
-            ...banco,
-            nombreBanco: formData.nombreBanco.trim(),
-            codigoBanco: formData.codigoBanco.trim(),
-            descripcion: formData.descripcion.trim() || banco.descripcion,
-            direccion: formData.direccion.trim() || banco.direccion,
-            telefono: formData.telefono.trim() || banco.telefono,
-            email: formData.email.trim() || banco.email,
-            sitioWeb: formData.sitioWeb.trim() || banco.sitioWeb,
-            rfc: formData.rfc.trim() || banco.rfc,
-            representanteLegal: formData.representanteLegal.trim() || banco.representanteLegal,
-            activo: formData.activo,
-            icono: getBankIcon(formData.nombreBanco.trim())
-          }
-        : banco
-    ));
-
-    setEditingBanco(null);
-    setFormData({ 
-      nombreBanco: "", 
-      codigoBanco: "", 
-      descripcion: "",
-      direccion: "",
-      telefono: "",
-      email: "",
-      sitioWeb: "",
-      rfc: "",
-      representanteLegal: "",
-      activo: true 
-    });
-    setIsEditDialogOpen(false);
-  }, [formData, editingBanco, isCodigoDuplicado, getBankIcon]);
+    actualizarBanco.mutate(
+      { id: editingBanco.id, payload: toApiBanco(formData) },
+      {
+        onSuccess: () => {
+          toast.success("Banco actualizado correctamente");
+          setEditingBanco(null);
+          setFormData({ ...FORM_VACIO });
+          setIsEditDialogOpen(false);
+        },
+        onError: (errorApi) =>
+          toast.error(errorApi?.message || "No se pudo actualizar el banco"),
+      }
+    );
+  }, [formData, editingBanco, isCodigoDuplicado, actualizarBanco]);
 
   const handleDeleteClick = useCallback((banco) => {
     setDeletingBanco(banco);
@@ -879,18 +857,32 @@ const Bank = () => {
   }, []);
 
   const handleDelete = useCallback(() => {
-    if (deletingBanco) {
-      setBancos(prev => prev.filter(banco => banco.id !== deletingBanco.id));
-      setDeletingBanco(null);
-      setIsDeleteDialogOpen(false);
-    }
-  }, [deletingBanco]);
+    if (!deletingBanco) return;
 
-  const toggleActivo = useCallback((id) => {
-    setBancos(prev => prev.map(banco =>
-      banco.id === id ? { ...banco, activo: !banco.activo } : banco
-    ));
-  }, []);
+    eliminarBanco.mutate(deletingBanco.id, {
+      onSuccess: () => {
+        toast.success("Banco desactivado correctamente");
+        setDeletingBanco(null);
+        setIsDeleteDialogOpen(false);
+      },
+      onError: (errorApi) =>
+        toast.error(errorApi?.message || "No se pudo desactivar el banco"),
+    });
+  }, [deletingBanco, eliminarBanco]);
+
+  // Activar/desactivar desde la tabla: DELETE hace la baja lógica en la API.
+  const confirmarDesactivar = useCallback(() => {
+    if (!bancoAAlternar) return;
+
+    eliminarBanco.mutate(bancoAAlternar.id, {
+      onSuccess: () => {
+        toast.success("Banco desactivado correctamente");
+        setBancoAAlternar(null);
+      },
+      onError: (errorApi) =>
+        toast.error(errorApi?.message || "No se pudo desactivar el banco"),
+    });
+  }, [bancoAAlternar, eliminarBanco]);
 
   return (
     <div className="flex h-screen bg-gray-50">
@@ -979,11 +971,84 @@ const Bank = () => {
                   className="bg-blue-600 text-white hover:bg-blue-700 font-medium px-6 py-2 rounded-lg transition-colors flex items-center gap-2"
                 >
                   <Plus className="h-4 w-4" />
-                  Registrar Nueva Plataforma
+                  Registrar Nuevo Banco
                 </button>
               </div>
             </CardHeader>
             <CardContent className="p-0">
+              <div className="flex flex-wrap items-center gap-2 border-b border-gray-200 bg-white px-4 py-3">
+                <div className="relative min-w-[220px] flex-1">
+                  <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-gray-400" />
+                  <input
+                    type="search"
+                    value={busqueda}
+                    onChange={(e) => setBusqueda(e.target.value)}
+                    placeholder="Buscar por nombre, código, RFC o representante…"
+                    className="w-full rounded-lg border border-gray-300 py-2 pl-9 pr-3 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  />
+                </div>
+                <select
+                  value={filtroEstado}
+                  onChange={(e) => setFiltroEstado(e.target.value)}
+                  className="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  aria-label="Filtrar por estado"
+                >
+                  <option value="todos">Todos los estados</option>
+                  <option value="activos">Solo operativos</option>
+                  <option value="inactivos">Solo inactivos</option>
+                </select>
+                <select
+                  value={orden}
+                  onChange={(e) => setOrden(e.target.value)}
+                  className="rounded-lg border border-gray-300 px-3 py-2 text-sm text-gray-700 focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
+                  aria-label="Ordenar el listado"
+                >
+                  <option value="nombre-asc">Nombre (A-Z)</option>
+                  <option value="nombre-desc">Nombre (Z-A)</option>
+                  <option value="codigo">Código</option>
+                  <option value="reciente">Registro más reciente</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => refetch()}
+                  disabled={isFetching}
+                  title="Actualizar listado"
+                  className="flex items-center gap-2 rounded-lg border border-gray-300 px-3 py-2 text-sm font-medium text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
+                  Actualizar
+                </button>
+              </div>
+
+              {isError && (
+                <div className="m-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                  <AlertCircle className="h-4 w-4" />
+                  No se pudieron cargar los bancos{error?.message ? `: ${error.message}` : '.'}
+                  <button onClick={() => refetch()} className="underline font-medium">
+                    Reintentar
+                  </button>
+                </div>
+              )}
+
+              {isLoading ? (
+                <div className="flex items-center justify-center gap-2 py-16 text-gray-500">
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                  <span className="text-sm">Cargando bancos…</span>
+                </div>
+              ) : isError ? null : bancosFiltrados.length === 0 ? (
+                <div className="text-center py-12">
+                  <Building2 className="h-12 w-12 text-gray-300 mx-auto mb-4" />
+                  <h3 className="text-lg font-medium text-gray-900 mb-2">
+                    {bancos.length === 0 ? 'No hay bancos registrados' : 'No hay bancos que coincidan'}
+                  </h3>
+                  <p className="text-gray-500">
+                    {bancos.length === 0
+                      ? 'Registra la primera entidad bancaria para comenzar.'
+                      : 'Ajusta la búsqueda o el filtro de estado para ver otros registros.'}
+                  </p>
+                </div>
+              ) : (
+                <>
               <div className="overflow-x-auto">
                 <table className="w-full">
                   <thead className="bg-gray-50 border-b border-gray-200">
@@ -1015,7 +1080,7 @@ const Bank = () => {
                           <div className="flex items-center gap-3">
                             <div className="w-10 h-10 bg-white border border-gray-200 rounded-lg flex items-center justify-center flex-shrink-0 overflow-hidden">
                               <img 
-                                src={getBankIcon(banco.nombreBanco)}
+                                src={banco.iconoUrl || getBankIcon(banco.nombreBanco)}
                                 alt={`${banco.nombreBanco} logo`}
                                 className="w-8 h-8 object-contain"
                                 onError={(e) => {
@@ -1082,13 +1147,43 @@ const Bank = () => {
                               <Eye className="h-4 w-4" />
                             </button>
                             {/* Botón Editar */}
-                            <button
-                              onClick={() => handleEdit(banco)}
-                              className="text-green-600 hover:text-green-800 transition-colors p-1"
-                              title="Editar"
-                            >
-                              <Edit className="h-4 w-4" />
-                            </button>
+                            {banco.activo ? (
+                              <button
+                                onClick={() => handleEdit(banco)}
+                                className="text-green-600 hover:text-green-800 transition-colors p-1"
+                                title="Editar"
+                              >
+                                <Edit className="h-4 w-4" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                className="text-gray-300 p-1 cursor-not-allowed"
+                                title="Próximamente: la API no permite editar un banco inactivo"
+                              >
+                                <Edit className="h-4 w-4" />
+                              </button>
+                            )}
+                            {/* Botón Activar / Desactivar (baja lógica en la API) */}
+                            {banco.activo ? (
+                              <button
+                                onClick={() => setBancoAAlternar(banco)}
+                                className="text-amber-600 hover:text-amber-800 transition-colors p-1"
+                                title="Desactivar banco"
+                              >
+                                <Ban className="h-4 w-4" />
+                              </button>
+                            ) : (
+                              <button
+                                type="button"
+                                disabled
+                                className="text-gray-300 p-1 cursor-not-allowed"
+                                title="Próximamente: la API no permite reactivar un banco dado de baja"
+                              >
+                                <Power className="h-4 w-4" />
+                              </button>
+                            )}
                             {/* Botón Eliminar */}
                             <button
                               onClick={() => handleDeleteClick(banco)}
@@ -1115,12 +1210,14 @@ const Bank = () => {
               {/* Información de paginación */}
               <div className="flex items-center justify-between px-4 pb-4 text-sm text-gray-600">
                 <span>
-                  Mostrando {startIndex + 1} a {Math.min(endIndex, bancos.length)} de {bancos.length} registros
+                  Mostrando {startIndex + 1} a {Math.min(endIndex, bancosFiltrados.length)} de {bancosFiltrados.length} registros
                 </span>
                 <span>
                   Página {currentPage} de {totalPages}
                 </span>
               </div>
+                </>
+              )}
             </CardContent>
           </Card>
         </main>
@@ -1285,6 +1382,34 @@ const Bank = () => {
         </div>
       )}
 
+      {/* Confirmación de desactivación desde la tabla */}
+      {bancoAAlternar && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg max-w-md w-full p-6">
+            <h2 className="text-xl font-semibold text-gray-900 mb-4">Desactivar banco</h2>
+            <p className="text-gray-600 text-sm mb-6">
+              El banco "{bancoAAlternar.nombreBanco}" quedará inactivo y dejará de estar disponible
+              para operaciones. Puedes volver a consultarlo en el listado con el filtro "Solo inactivos".
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setBancoAAlternar(null)}
+                className="flex-1 px-4 py-2 border border-gray-300 rounded-lg hover:bg-gray-50 transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={confirmarDesactivar}
+                disabled={eliminarBanco.isPending}
+                className="flex-1 px-4 py-2 bg-amber-600 text-white rounded-lg hover:bg-amber-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+              >
+                {eliminarBanco.isPending ? 'Desactivando…' : 'Desactivar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
       {/* Diálogos */}
       <CreateDialog
         isOpen={isCreateDialogOpen}
@@ -1293,6 +1418,7 @@ const Bank = () => {
         onFormChange={handleFormChange}
         onCreate={handleCreate}
         isFormValid={isFormValid}
+        isPending={crearBanco.isPending}
       />
 
       <EditDialog
@@ -1302,6 +1428,7 @@ const Bank = () => {
         onFormChange={handleFormChange}
         onUpdate={handleUpdate}
         isFormValid={isFormValid}
+        isPending={actualizarBanco.isPending}
       />
 
       <DeleteDialog
@@ -1309,6 +1436,7 @@ const Bank = () => {
         onClose={() => setIsDeleteDialogOpen(false)}
         onDelete={handleDelete}
         deletingBanco={deletingBanco}
+        isPending={eliminarBanco.isPending}
       />
     </div>
   );

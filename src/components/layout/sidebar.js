@@ -1,148 +1,211 @@
-import React, { useState } from 'react';
-import { useNavigate, useLocation } from 'react-router-dom';
-import { 
+import React, { useMemo, useState } from 'react';
+import { useLocation, useNavigate } from 'react-router-dom';
+import {
   Home,
   FolderOpen,
   Share2,
   Clock,
   CreditCard,
-  TrendingUp,
   Settings,
-  Shield,
   FileText,
   BarChart3,
   Bell,
-  User,
   ChevronLeft,
   ChevronRight,
   Landmark,
   Briefcase,
   Smartphone,
-  Globe
+  Globe,
+  ClipboardList,
 } from 'lucide-react';
-import { a } from 'framer-motion/client';
+import { useSession } from '../../context/SessionContext';
+import { iniciales } from '../../utils/format';
 
+/**
+ * Menú lateral.
+ *
+ * Cada entrada declara la clave de permiso que necesita. El menú se arma con
+ * los permisos del JWT: si el rol no tiene el módulo, no aparece. El backend
+ * sigue validando en cada endpoint, así que ocultar aquí no es la seguridad,
+ * solo evita pantallas que responderían 403.
+ */
 const Sidebar = () => {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
+  const { usuario, hasPermiso } = useSession();
 
-  // Función para determinar si una ruta está activa
   const isActiveRoute = (path, tab = null) => {
     if (tab) {
-      // Para rutas con pestañas, verificar tanto la ruta como el parámetro tab
-      return location.pathname === '/mis-archivos' && 
-             new URLSearchParams(location.search).get('tab') === tab;
+      return (
+        location.pathname === '/mis-archivos' &&
+        new URLSearchParams(location.search).get('tab') === tab
+      );
     }
     return location.pathname === path;
   };
 
   const menuItems = [
-    { 
-      icon: Home, 
-      label: 'Inicio', 
-      path: '/dashboard', 
-      active: isActiveRoute('/dashboard')
+    {
+      icon: Home,
+      label: 'Inicio',
+      path: '/dashboard',
+      permiso: 'inicio',
+      active: isActiveRoute('/dashboard'),
     },
-    { 
-      icon: FolderOpen, 
-      label: 'Mis Archivos', 
+    {
+      icon: FolderOpen,
+      label: 'Mis Archivos',
       path: '/mis-archivos?tab=mis-archivos',
-      active: isActiveRoute('/mis-archivos', 'mis-archivos') || 
-              (location.pathname === '/mis-archivos' && !new URLSearchParams(location.search).get('tab'))
+      permiso: 'mis-archivos',
+      active:
+        isActiveRoute('/mis-archivos', 'mis-archivos') ||
+        (location.pathname === '/mis-archivos' &&
+          !new URLSearchParams(location.search).get('tab')),
     },
-    { 
-      icon: Share2, 
-      label: 'Compartidos', 
+    {
+      icon: Share2,
+      label: 'Compartidos',
       path: '/mis-archivos?tab=compartidos',
-      active: isActiveRoute('/mis-archivos', 'compartidos')
+      permiso: 'compartidos',
+      active: isActiveRoute('/mis-archivos', 'compartidos'),
     },
-    { 
-      icon: Clock, 
-      label: 'Recientes', 
+    {
+      icon: Clock,
+      label: 'Recientes',
       path: '/mis-archivos?tab=recientes',
-      active: isActiveRoute('/mis-archivos', 'recientes')
-    }
+      permiso: 'recientes',
+      active: isActiveRoute('/mis-archivos', 'recientes'),
+    },
   ];
 
   const moduleItems = [
-    { 
-      icon: CreditCard, 
-      label: 'Banca Primer Piso', 
+    {
+      icon: CreditCard,
+      label: 'Banca Primer Piso',
       path: '/banca_primerpiso',
-      active: isActiveRoute('/banca_primerpiso')
+      permiso: 'banca-primer-piso',
+      active: isActiveRoute('/banca_primerpiso'),
     },
-    { 
-      icon: Smartphone, 
-      label: 'Banca Segundo Piso', 
-      path: '/banca_segundopiso', 
-      active: isActiveRoute('/banca_segundopiso')
+    {
+      icon: Smartphone,
+      label: 'Banca Segundo Piso',
+      path: '/banca_segundopiso',
+      permiso: 'banca-segundo-piso',
+      active: isActiveRoute('/banca_segundopiso'),
     },
-    { 
-      icon: Settings, 
-      label: 'Configuraciones', 
+    {
+      icon: FileText,
+      label: 'Trámites Notariales',
+      path: '/tramites_notariales',
+      permiso: 'tramites-notariales',
+      active: isActiveRoute('/tramites_notariales'),
+    },
+    {
+      icon: ClipboardList,
+      label: 'Control de Expedientes',
+      path: '/control-expedientes',
+      permiso: 'tramites-notariales',
+      active: isActiveRoute('/control-expedientes'),
+    },
+    {
+      icon: Landmark,
+      label: 'Banco',
+      path: '/bank',
+      permiso: 'banco',
+      active: isActiveRoute('/bank'),
+    },
+    {
+      icon: Briefcase,
+      label: 'Giros Comerciales',
+      path: '/giroscomerciales',
+      permiso: 'giros-comerciales',
+      active: isActiveRoute('/giroscomerciales'),
+    },
+    {
+      icon: Globe,
+      label: 'Dominios',
+      path: '/dominios',
+      permiso: 'dominios',
+      active: isActiveRoute('/dominios'),
+    },
+    {
+      icon: BarChart3,
+      label: 'Panel de Control',
       path: '/paneldecontrol',
-      active: isActiveRoute('/paneldecontrol')
+      permiso: 'panel-control',
+      active: isActiveRoute('/paneldecontrol'),
     },
-    { 
-      icon: FileText, 
-      label: 'Trámites Notariales', 
-      path: '/tramites_notariales', 
-      active: isActiveRoute('/tramites_notariales')
+    {
+      icon: Settings,
+      label: 'Configuraciones',
+      path: '/paneldecontrol?section=configuraciones',
+      permiso: 'configuraciones',
+      active:
+        isActiveRoute('/paneldecontrol') &&
+        new URLSearchParams(location.search).get('section') === 'configuraciones',
     },
-    { 
-      icon: BarChart3, 
-      label: 'Panel de Control', 
-      path: '/paneldecontrol', 
-      active: isActiveRoute('/paneldecontrol')
-    },
-    { 
-      icon: Landmark, 
-      label: 'Banco', 
-      path: '/bank', 
-      active: isActiveRoute('/bank')
-    },
-    { 
-      icon: Briefcase, 
-      label: 'Giros Comerciales', 
-      path: '/giroscomerciales', 
-      active: isActiveRoute('/giroscomerciales')
-    },
-    { 
-      icon: Globe, 
-      label: 'Dominios', 
-      path: '/dominios', 
-      active: isActiveRoute('/dominios')
-    },
-    { 
-      icon: Bell, 
-      label: 'Enviar Notificaciones', 
+    {
+      icon: Bell,
+      label: 'Enviar Notificaciones',
       path: '/notificaciones',
-      active: isActiveRoute('/notificaciones')
+      permiso: 'enviar-notificaciones',
+      active: isActiveRoute('/notificaciones'),
     },
   ];
 
-  const toggleSidebar = () => {
-    setIsCollapsed(!isCollapsed);
-  };
+  const visiblesPrincipales = useMemo(
+    () => menuItems.filter((item) => hasPermiso(item.permiso)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [menuItems, hasPermiso, location.pathname, location.search]
+  );
 
-  const handleNavigation = (path) => {
-    navigate(path);
-  };
+  const visiblesModulos = useMemo(
+    () => moduleItems.filter((item) => hasPermiso(item.permiso)),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [moduleItems, hasPermiso, location.pathname, location.search]
+  );
+
+  const toggleSidebar = () => setIsCollapsed((prev) => !prev);
+  const handleNavigation = (path) => navigate(path);
+
+  const renderItem = (item) => (
+    <div key={item.path} className="relative group">
+      <button
+        onClick={() => handleNavigation(item.path)}
+        className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${
+          item.active
+            ? 'bg-blue-50 text-blue-700 border-r-2 border-blue-700'
+            : 'text-gray-700 hover:bg-blue-50 hover:text-blue-600'
+        }`}
+      >
+        <item.icon className="h-4 w-4 flex-shrink-0" />
+        {!isCollapsed && <span>{item.label}</span>}
+      </button>
+      {isCollapsed && (
+        <div className="absolute left-full top-0 ml-2 px-2 py-1 bg-blue-600 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
+          {item.label}
+        </div>
+      )}
+    </div>
+  );
 
   return (
-    <aside className={`${isCollapsed ? 'w-16' : 'w-64'} bg-white border-r border-gray-200 flex flex-col transition-all duration-300 h-screen`}>
-      {/* Logo Section */}
+    <aside
+      className={`${
+        isCollapsed ? 'w-16' : 'w-64'
+      } bg-white border-r border-gray-200 flex flex-col transition-all duration-300 h-screen`}
+    >
       <div className="h-16 border-b border-gray-200 flex items-center justify-between px-4">
         {!isCollapsed && (
           <div className="flex items-center gap-2">
-            <img 
-              src="/assets/logos/logo.png" 
-              alt="FinDrive Logo" 
+            <img
+              src="/assets/logos/logo.png"
+              alt="FinDrive Logo"
               className="w-8 h-8 object-contain"
               onError={(e) => {
                 e.target.style.display = 'none';
-                e.target.nextSibling.style.display = 'flex';
+                if (e.target.nextSibling) e.target.nextSibling.style.display = 'flex';
               }}
             />
             <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center hidden">
@@ -151,16 +214,16 @@ const Sidebar = () => {
             <span className="font-bold text-xl text-gray-900">FinDrive</span>
           </div>
         )}
-        
+
         {isCollapsed && (
           <div className="flex items-center justify-center w-full">
-            <img 
-              src="/assets/logos/logo.png" 
-              alt="FinDrive Logo" 
+            <img
+              src="/assets/logos/logo.png"
+              alt="FinDrive Logo"
               className="w-8 h-8 object-contain"
               onError={(e) => {
                 e.target.style.display = 'none';
-                e.target.nextSibling.style.display = 'flex';
+                if (e.target.nextSibling) e.target.nextSibling.style.display = 'flex';
               }}
             />
             <div className="w-8 h-8 bg-blue-600 rounded-lg flex items-center justify-center hidden">
@@ -169,94 +232,49 @@ const Sidebar = () => {
           </div>
         )}
 
-        {/* Flecha para colapsar/expandir */}
-        <button 
+        <button
           onClick={toggleSidebar}
           className="p-1 hover:bg-blue-50 hover:text-blue-600 rounded-lg transition-colors"
+          aria-label={isCollapsed ? 'Expandir menú' : 'Colapsar menú'}
         >
           {isCollapsed ? (
-            <ChevronRight className="h-4 w-4 text-gray-600 hover:text-blue-600" />
+            <ChevronRight className="h-4 w-4 text-gray-600" />
           ) : (
-            <ChevronLeft className="h-4 w-4 text-gray-600 hover:text-blue-600" />
+            <ChevronLeft className="h-4 w-4 text-gray-600" />
           )}
         </button>
       </div>
 
-      {/* Navigation Menu */}
-      <nav className="flex-1 px-4 py-4">
-        {/* Main Menu */}
-        <div className="space-y-1 mb-6">
-          {menuItems.map((item, index) => (
-            <div key={index} className="relative group">
-              <button
-                onClick={() => handleNavigation(item.path)}
-                className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${
-                  item.active
-                    ? 'bg-blue-50 text-blue-700 border-r-2 border-blue-700'
-                    : 'text-gray-700 hover:bg-blue-50 hover:text-blue-600'
-                }`}
-              >
-                <item.icon className="h-4 w-4 flex-shrink-0" />
-                {!isCollapsed && <span>{item.label}</span>}
-              </button>
-              {/* Tooltip para modo colapsado */}
-              {isCollapsed && (
-                <div className="absolute left-full top-0 ml-2 px-2 py-1 bg-blue-600 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
-                  {item.label}
-                </div>
-              )}
-            </div>
-          ))}
-        </div>
+      <nav className="flex-1 px-4 py-4 overflow-y-auto">
+        <div className="space-y-1 mb-6">{visiblesPrincipales.map(renderItem)}</div>
 
-        {/* Modules Section */}
         <div>
           {!isCollapsed && (
             <h3 className="text-xs font-semibold text-gray-500 uppercase tracking-wider mb-3">
-              MÓDULOS
+              Módulos
             </h3>
           )}
-          <div className="space-y-1">
-            {moduleItems.map((item, index) => (
-              <div key={index} className="relative group">
-                <button
-                  onClick={() => handleNavigation(item.path)}
-                  className={`w-full flex items-center gap-3 px-3 py-2 rounded-lg text-sm font-medium transition-all duration-200 ${
-                    item.active
-                      ? 'bg-blue-50 text-blue-700 border-r-2 border-blue-700'
-                      : 'text-gray-700 hover:bg-blue-50 hover:text-blue-600'
-                  }`}
-                >
-                  <item.icon className="h-4 w-4 flex-shrink-0" />
-                  {!isCollapsed && <span>{item.label}</span>}
-                </button>
-                {/* Tooltip para modo colapsado */}
-                {isCollapsed && (
-                  <div className="absolute left-full top-0 ml-2 px-2 py-1 bg-blue-600 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
-                    {item.label}
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+          <div className="space-y-1">{visiblesModulos.map(renderItem)}</div>
         </div>
       </nav>
 
-      {/* User Profile */}
-      <div className="h-12 px-4 border-t border-gray-200 flex items-center hover:bg-blue-50 transition-colors duration-200">
+      <div className="h-14 px-4 border-t border-gray-200 flex items-center">
         {!isCollapsed ? (
-          <div className="flex items-center gap-3 w-full">
-            <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center">
-              <span className="text-sm font-medium text-blue-600">FN</span>
+          <div className="flex items-center gap-3 w-full min-w-0">
+            <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center flex-shrink-0 text-xs font-medium text-blue-600">
+              {iniciales(usuario?.nombreCompleto || '')}
             </div>
-            <div className="flex-1">
-              <p className="text-sm font-medium text-gray-900">Fabiola Nené</p>
+            <div className="flex-1 min-w-0">
+              <p className="text-sm font-medium text-gray-900 truncate">
+                {usuario?.nombreCompleto || 'Usuario'}
+              </p>
+              <p className="text-[11px] text-gray-500 truncate">{usuario?.rol || ''}</p>
             </div>
           </div>
         ) : (
           <div className="flex justify-center w-full">
-            <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center">
-              <span className="text-sm font-medium text-gray-600">FN</span>
+            <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center text-xs font-medium text-gray-600">
+              {iniciales(usuario?.nombreCompleto || '')}
             </div>
           </div>
         )}

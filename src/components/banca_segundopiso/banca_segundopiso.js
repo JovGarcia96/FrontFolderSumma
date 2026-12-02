@@ -1,5 +1,6 @@
-import React, { useState, useRef } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
+import toast from 'react-hot-toast';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
@@ -47,8 +48,109 @@ import {
   Upload,
   Files,
   Grid,
+  Loader2,
+  RefreshCw,
+  ChevronDown,
   TrendingUp as TrendingUpIcon
 } from 'lucide-react';
+import {
+  usePlataformas,
+  useCuentasFintech,
+  useCarpetas,
+  useDirectorio,
+  useComparticionesEnviadas,
+} from '../../hooks/queries';
+import {
+  adaptPlataforma,
+  adaptCuentaFintech,
+  adaptCarpeta,
+  adaptArchivo,
+  adaptDirectorio,
+  adaptComparticion,
+  toApiPlataforma,
+  toApiCuentaFintech,
+} from '../../apis/adapters';
+import useApiMutation from '../../hooks/useApiMutation';
+import { queryKeys } from '../../query/queryClient';
+import { plataformasFintechService, cuentasFintechService } from '../../apis/services/catalogos';
+import { archivosService, carpetasService, guardarBlob } from '../../apis/services/archivos';
+import { comparticionesService } from '../../apis/services/comparticiones';
+import { normalizarTexto } from '../../utils/format';
+
+/**
+ * Claves de caché que invalida este módulo.
+ * - plataformas/cuentasFintech: catálogos de banca de segundo piso.
+ * - ['carpetas'] y ['archivos']: se invalidan como prefijo porque la vista usa
+ *   filtros (moduloOrigen) y la caché guarda una entrada por combinación.
+ * - enviadas/recibidas: las comparticiones cambian al guardar permisos.
+ */
+const CLAVE_CARPETAS = ['carpetas'];
+const CLAVE_ARCHIVOS = ['archivos'];
+const CLAVE_COMPARTICIONES = [queryKeys.enviadas, queryKeys.recibidas];
+
+/** Opciones del menú "Ordenar" de la vista de carpetas. */
+const OPCIONES_ORDEN = [
+  { valor: 'nombre-asc', etiqueta: 'Nombre (A-Z)' },
+  { valor: 'nombre-desc', etiqueta: 'Nombre (Z-A)' },
+  { valor: 'documentos', etiqueta: 'Más documentos' },
+  { valor: 'recientes', etiqueta: 'Registro más reciente' },
+];
+
+const PLATAFORMA_FORM_VACIO = {
+  nombrePlataforma: '',
+  descripcion: '',
+  activo: true,
+};
+
+const CUENTA_FORM_VACIO = {
+  numeroCuenta: '',
+  clabe: '',
+  sucursal: '',
+  cliente: '',
+  telefono: '',
+  correo: '',
+  domicilio: '',
+  firmante: '',
+  estatus: 'Activa',
+};
+
+const SIN_PERMISOS = { ver: false, modificar: false, eliminar: false, imprimir: false };
+
+/** El DELETE de cuentas es una baja lógica (estado = 'inactiva'). */
+const esCuentaDadaDeBaja = (estatus = '') => normalizarTexto(estatus) === 'inactiva';
+
+/** Tamaño legible (KB o MB) de un archivo del detalle de carpeta. */
+const formatearTamanoArchivo = (archivo = {}) => {
+  const bytes = Number(archivo.tamano) || 0;
+  if (bytes > 0) {
+    return bytes >= 1024 * 1024
+      ? `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+      : `${(bytes / 1024).toFixed(1)} KB`;
+  }
+  return archivo.size || '—';
+};
+
+/**
+ * El backend exige un Código obligatorio (máx. 10) al registrar una plataforma y el
+ * modal no lo captura: se deriva del nombre para no enviar un valor arbitrario.
+ */
+const codigoDesdeNombre = (nombre = '') => {
+  const base = normalizarTexto(nombre).replace(/[^a-z0-9]/g, '').toUpperCase();
+  return (base || 'FT').slice(0, 10);
+};
+
+/** El backend solo acepta 'moral' o 'fisica' en tipoPersona. */
+const tipoPersonaApi = (tipo) => {
+  switch (tipo) {
+    case 'Persona Fisica':
+      return 'fisica';
+    case 'Persona Moral':
+    case 'Empresa':
+      return 'moral';
+    default:
+      return null;
+  }
+};
 
 const BancaSegundoPiso = () => {
   const navigate = useNavigate();
@@ -56,12 +158,12 @@ const BancaSegundoPiso = () => {
   // Estados para las nuevas funcionalidades
   const [activeView, setActiveView] = useState("carpetas"); // "carpetas" o "plataformas"
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedPlataforma, setSelectedPlataforma] = useState(null);
+  const [selectedPlataformaId, setSelectedPlataformaId] = useState(null);
   const [showCuentasView, setShowCuentasView] = useState(false);
 
   // Estados para modales
   const [showInfoModal, setShowInfoModal] = useState(false);
-  const [selectedPlataformaInfo, setSelectedPlataformaInfo] = useState(null);
+  const [selectedPlataformaInfoId, setSelectedPlataformaInfoId] = useState(null);
 
   // Mapeo de iconos para cada plataforma
   const platformIcons = {
@@ -71,198 +173,156 @@ const BancaSegundoPiso = () => {
     'KLAR': '/assets/logos/klar.webp'
   };
 
-  const [plataformas, setPlataformas] = useState([
-    {
-      id: 1,
-      nombrePlataforma: "KLU",
-      descripcion: "Plataforma de servicios financieros digitales",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      direccion: "Av. Paseo de la Reforma 250, Col. Juárez, Ciudad de México",
-      telefono: "+52 55 1234 5678",
-      email: "contacto@klu.mx",
-      sitioWeb: "www.klu.mx",
-      rfc: "KLU970519DU8",
-      representanteLegal: "María González López",
-      cuentas: [
-        {
-          id: 1,
-          numeroCuenta: "1234567890123456",
-          clabe: "012345678901234567",
-          sucursal: "Centro Histórico",
-          cliente: "Grupo Summa S.A. de C.V.",
-          telefono: "+52 55 1234 5678",
-          correo: "juan.perez@email.com",
-          domicilio: "Av. Paseo de la Reforma 250, Juárez, CDMX",
-          firmante: "María González López",
-          estatus: "Activa"
-        },
-        {
-          id: 2,
-          numeroCuenta: "1234567890123457",
-          clabe: "012345678901234568",
-          sucursal: "Polanco",
-          cliente: "Summa Financiera S.A.",
-          telefono: "+52 55 8765 4321",
-          correo: "ana.martinez@email.com",
-          domicilio: "Av. Presidente Masaryk 111, Polanco, CDMX",
-          firmante: "Carlos Rodríguez Sánchez",
-          estatus: "Activa"
-        }
-      ]
-    },
-    {
-      id: 2,
-      nombrePlataforma: "NETPAY",
-      descripcion: "Sistema de pagos y transferencias",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      direccion: "Av. Santa Fe 495, Col. Cruz Manca, Ciudad de México",
-      telefono: "+52 55 2345 6789",
-      email: "contacto@netpay.mx",
-      sitioWeb: "www.netpay.mx",
-      rfc: "NET970519DU9",
-      representanteLegal: "Carlos Rodríguez Sánchez",
-      cuentas: [
-        {
-          id: 3,
-          numeroCuenta: "2345678901234567",
-          clabe: "012345678901234569",
-          sucursal: "Santa Fe",
-          cliente: "Grupo Summa S.A. de C.V.",
-          telefono: "+52 55 2345 6789",
-          correo: "roberto.silva@email.com",
-          domicilio: "Av. Santa Fe 495, Santa Fe, CDMX",
-          firmante: "Laura Jiménez Torres",
-          estatus: "Activa"
-        }
-      ]
-    },
-    {
-      id: 3,
-      nombrePlataforma: "NU",
-      descripcion: "Banco digital y servicios financieros",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      direccion: "Av. Universidad 1200, Col. Xoco, Ciudad de México",
-      telefono: "+52 55 3456 7890",
-      email: "contacto@nu.mx",
-      sitioWeb: "www.nu.mx",
-      rfc: "NUB970519DU0",
-      representanteLegal: "Patricia López Hernández",
-      cuentas: [
-        {
-          id: 4,
-          numeroCuenta: "3456789012345678",
-          clabe: "012345678901234570",
-          sucursal: "Roma Norte",
-          cliente: "Grupo Summa S.A. de C.V.",
-          telefono: "+52 55 3456 7890",
-          correo: "patricia.lopez@email.com",
-          domicilio: "Av. Álvaro Obregón 185, Roma Norte, CDMX",
-          firmante: "Miguel Ángel Vargas",
-          estatus: "Suspendida"
-        },
-        {
-          id: 5,
-          numeroCuenta: "3456789012345679",
-          clabe: "012345678901234571",
-          sucursal: "Condesa",
-          cliente: "Summa Financiera S.A.",
-          telefono: "+52 55 4567 8901",
-          correo: "fernando.morales@email.com",
-          domicilio: "Av. Nuevo León 150, Condesa, CDMX",
-          firmante: "Isabel Ramírez Flores",
-          estatus: "Activa"
-        }
-      ]
-    },
-    {
-      id: 4,
-      nombrePlataforma: "KLAR",
-      descripcion: "Aplicación de banca móvil",
-      activo: false,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      direccion: "Av. Insurgentes Sur 1602, Col. Crédito Constructor, Ciudad de México",
-      telefono: "+52 55 4567 8901",
-      email: "contacto@klar.mx",
-      sitioWeb: "www.klar.mx",
-      rfc: "KLA970519DU1",
-      representanteLegal: "Diego Herrera Campos",
-      cuentas: [
-        {
-          id: 6,
-          numeroCuenta: "4567890123456789",
-          clabe: "012345678901234572",
-          sucursal: "Insurgentes Sur",
-          cliente: "Grupo Summa S.A. de C.V.",
-          telefono: "+52 55 5678 9012",
-          correo: "alejandra.ruiz@email.com",
-          domicilio: "Av. Insurgentes Sur 1605, San José Insurgentes, CDMX",
-          firmante: "Diego Herrera Campos",
-          estatus: "Activa"
-        }
-      ]
-    },
-  ]);
+  // ── Lectura de datos ──────────────────────────────────────────────────────
+  const {
+    data: plataformasDto = [],
+    isLoading: cargandoPlataformas,
+    isError: errorPlataformas,
+    error: errorPlataformasDetalle,
+    refetch: recargarPlataformas,
+    isFetching: recargandoPlataformas,
+  } = usePlataformas();
 
-  // Mock data for folders
-  const [carpetas, setCarpetas] = useState([
-    {
-      id: 1,
-      nombre: "Contratos Bancarios",
-      descripcion: "Documentos de contratos con instituciones bancarias",
-      documentos: 45,
-      fechaActualizacion: "15/01/2025",
-      color: "blue",
-      borderColor: "border-blue-100"
-    },
-    {
-      id: 2,
-      nombre: "Estados de Cuenta",
-      descripcion: "Estados de cuenta mensuales de todas las instituciones",
-      documentos: 128,
-      fechaActualizacion: "10/01/2025",
-      color: "green",
-      borderColor: "border-green-500"
-    },
-    {
-      id: 3,
-      nombre: "Documentos Regulatorios",
-      descripcion: "Documentación requerida por organismos reguladores",
-      documentos: 23,
-      fechaActualizacion: "08/01/2025",
-      color: "purple",
-      borderColor: "border-purple-500"
-    },
-    {
-      id: 4,
-      nombre: "Reportes Financieros",
-      descripcion: "Reportes y análisis financieros institucionales",
-      documentos: 67,
-      fechaActualizacion: "05/01/2025",
-      color: "orange",
-      borderColor: "border-orange-500"
-    },
-    {
-      id: 5,
-      nombre: "Correspondencia Bancaria",
-      descripcion: "Comunicaciones oficiales con entidades bancarias",
-      documentos: 34,
-      fechaActualizacion: "03/01/2025",
-      color: "red",
-      borderColor: "border-red-500"
-    },
-    {
-      id: 6,
-      nombre: "Auditorías",
-      descripcion: "Documentos de auditorías internas y externas",
-      documentos: 19,
-      fechaActualizacion: "01/01/2025",
-      color: "gray",
-      borderColor: "border-gray-500"
-    }
-  ]);
+  const plataformas = useMemo(
+    () =>
+      (Array.isArray(plataformasDto) ? plataformasDto : []).map((dto, indice) =>
+        adaptPlataforma(dto, indice)
+      ),
+    [plataformasDto]
+  );
+
+  const {
+    data: cuentasDto = [],
+    isLoading: cargandoCuentas,
+    isError: errorCuentas,
+    error: errorCuentasDetalle,
+    refetch: recargarCuentas,
+    isFetching: recargandoCuentas,
+  } = useCuentasFintech();
+
+  const cuentasFintech = useMemo(
+    () =>
+      (Array.isArray(cuentasDto) ? cuentasDto : []).map((dto) => adaptCuentaFintech(dto)),
+    [cuentasDto]
+  );
+
+  // Cuentas agrupadas por plataforma (se excluyen las dadas de baja lógicamente).
+  const cuentasPorPlataforma = useMemo(() => {
+    const mapa = new Map();
+    cuentasFintech.forEach((cuenta) => {
+      if (esCuentaDadaDeBaja(cuenta.estatus)) return;
+      const clave = Number(cuenta.plataformaId);
+      if (!mapa.has(clave)) mapa.set(clave, []);
+      mapa.get(clave).push(cuenta);
+    });
+    return mapa;
+  }, [cuentasFintech]);
+
+  const cuentasDePlataforma = (plataformaId) =>
+    cuentasPorPlataforma.get(Number(plataformaId)) || [];
+
+  const {
+    data: carpetasDto = [],
+    isLoading: cargandoCarpetas,
+    isError: errorCarpetas,
+    error: errorCarpetasDetalle,
+    refetch: recargarCarpetas,
+    isFetching: recargandoCarpetas,
+  } = useCarpetas({ moduloOrigen: 'banca_segundopiso' });
+
+  const carpetas = useMemo(
+    () =>
+      (Array.isArray(carpetasDto) ? carpetasDto : []).map((dto, indice) =>
+        adaptCarpeta(dto, indice)
+      ),
+    [carpetasDto]
+  );
+
+  const {
+    data: directorioDto = [],
+    isLoading: cargandoDirectorio,
+    isError: errorDirectorio,
+    refetch: recargarDirectorio,
+  } = useDirectorio();
+
+  const usuarios = useMemo(
+    () =>
+      (Array.isArray(directorioDto) ? directorioDto : []).map((dto) => adaptDirectorio(dto)),
+    [directorioDto]
+  );
+
+  const { data: compartidasDto = [] } = useComparticionesEnviadas();
+
+  const compartidas = useMemo(
+    () =>
+      (Array.isArray(compartidasDto) ? compartidasDto : []).map((dto) => adaptComparticion(dto)),
+    [compartidasDto]
+  );
+
+  // ── Mutaciones (cada una invalida solo las claves que cambia) ────────────
+  const crearPlataforma = useApiMutation(
+    (payload) => plataformasFintechService.crear(payload),
+    { invalidate: [queryKeys.plataformas] }
+  );
+  const actualizarPlataforma = useApiMutation(
+    ({ id, payload }) => plataformasFintechService.actualizar(id, payload),
+    { invalidate: [queryKeys.plataformas] }
+  );
+  const eliminarPlataforma = useApiMutation(
+    (id) => plataformasFintechService.eliminar(id),
+    { invalidate: [queryKeys.plataformas] }
+  );
+
+  const crearCuenta = useApiMutation(
+    (payload) => cuentasFintechService.crear(payload),
+    { invalidate: [queryKeys.cuentasFintech] }
+  );
+  const actualizarCuenta = useApiMutation(
+    ({ id, payload }) => cuentasFintechService.actualizar(id, payload),
+    { invalidate: [queryKeys.cuentasFintech] }
+  );
+  const eliminarCuenta = useApiMutation(
+    (id) => cuentasFintechService.eliminar(id),
+    { invalidate: [queryKeys.cuentasFintech] }
+  );
+
+  const crearCarpeta = useApiMutation(
+    (payload) => carpetasService.crear(payload),
+    { invalidate: [CLAVE_CARPETAS] }
+  );
+  const renombrarCarpeta = useApiMutation(
+    ({ id, nombre }) => carpetasService.renombrar(id, nombre),
+    { invalidate: [CLAVE_CARPETAS] }
+  );
+  const moverCarpeta = useApiMutation(
+    ({ id, nombre, carpetaPadreId }) => carpetasService.mover(id, nombre, carpetaPadreId),
+    { invalidate: [CLAVE_CARPETAS] }
+  );
+  const eliminarCarpeta = useApiMutation(
+    (id) => carpetasService.eliminar(id),
+    { invalidate: [CLAVE_CARPETAS] }
+  );
+  const subirArchivo = useApiMutation(
+    ({ archivo, carpetaId }) =>
+      archivosService.subir(archivo, { carpetaId, moduloOrigen: 'banca_segundopiso' }),
+    { invalidate: [CLAVE_CARPETAS, CLAVE_ARCHIVOS] }
+  );
+  const eliminarArchivo = useApiMutation((id) => archivosService.eliminar(id), {
+    invalidate: [CLAVE_CARPETAS, CLAVE_ARCHIVOS],
+  });
+
+  const compartirCarpeta = useApiMutation(
+    (payload) => comparticionesService.crear(payload),
+    { invalidate: CLAVE_COMPARTICIONES }
+  );
+  const actualizarComparticion = useApiMutation(
+    ({ id, payload }) => comparticionesService.actualizar(id, payload),
+    { invalidate: CLAVE_COMPARTICIONES }
+  );
+  const revocarComparticion = useApiMutation(
+    (id) => comparticionesService.revocar(id),
+    { invalidate: CLAVE_COMPARTICIONES }
+  );
 
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -274,22 +334,8 @@ const BancaSegundoPiso = () => {
   const [deletingCuentaId, setDeletingCuentaId] = useState(null);
   const [editingPlataforma, setEditingPlataforma] = useState(null);
   const [editingCuenta, setEditingCuenta] = useState(null);
-  const [formData, setFormData] = useState({
-    nombrePlataforma: "",
-    descripcion: "",
-    activo: true,
-  });
-  const [cuentaFormData, setCuentaFormData] = useState({
-    numeroCuenta: "",
-    clabe: "",
-    sucursal: "",
-    cliente: "",
-    telefono: "",
-    correo: "",
-    domicilio: "",
-    firmante: "",
-    estatus: "Activa"
-  });
+  const [formData, setFormData] = useState(PLATAFORMA_FORM_VACIO);
+  const [cuentaFormData, setCuentaFormData] = useState(CUENTA_FORM_VACIO);
 
   // Estados para funcionalidades de carpetas
   const [selectedItems, setSelectedItems] = useState([]);
@@ -300,8 +346,6 @@ const BancaSegundoPiso = () => {
   const [showMoveModal, setShowMoveModal] = useState(false);
   const [moveDestination, setMoveDestination] = useState(null);
   const [showDeleteModal, setShowDeleteModal] = useState(false);
-  const [activityLog, setActivityLog] = useState([]);
-  const [sortBy, setSortBy] = useState('name-asc');
   const [viewMode, setViewMode] = useState('grid');
   const [showCreateFolderModal, setShowCreateFolderModal] = useState(false);
   const [newFolderName, setNewFolderName] = useState('');
@@ -310,83 +354,95 @@ const BancaSegundoPiso = () => {
   const [showProgressModal, setShowProgressModal] = useState(false);
   const [selectedFolderForProgress, setSelectedFolderForProgress] = useState(null);
   const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadFolderId, setUploadFolderId] = useState('');
   const [selectedFolderForPermissions, setSelectedFolderForPermissions] = useState(null);
   const [folderPermissions, setFolderPermissions] = useState({});
+  const [tabCarpetas, setTabCarpetas] = useState('todas');
+  const [orden, setOrden] = useState('nombre-asc');
+  const [menuOrdenAbierto, setMenuOrdenAbierto] = useState(false);
+  const [detailFolder, setDetailFolder] = useState(null);
+  const [detailFiles, setDetailFiles] = useState([]);
+  const [cargandoDetalle, setCargandoDetalle] = useState(false);
+  const [archivosProgreso, setArchivosProgreso] = useState(null);
+  const [cargandoProgreso, setCargandoProgreso] = useState(false);
 
-  // Estado para usuarios
-  const [users] = useState([
-    {
-      id: 1,
-      name: "Juan Pérez",
-      email: "juan.perez@empresa.com",
-      role: "Administrador",
-      avatar: "JP",
-      phone: "+52 55 1234 5678",
-      lastAccess: "2025-09-10 14:30"
-    },
-    {
-      id: 2,
-      name: "María González",
-      email: "maria.gonzalez@empresa.com",
-      role: "Editor",
-      avatar: "MG",
-      phone: "+52 55 8765 4321",
-      lastAccess: "2025-09-10 12:15"
-    },
-    {
-      id: 3,
-      name: "Carlos Rodríguez",
-      email: "carlos.rodriguez@empresa.com",
-      role: "Visualizador",
-      avatar: "CR",
-      phone: "+52 55 9876 5432",
-      lastAccess: "2025-09-09 16:45"
-    },
-    {
-      id: 4,
-      name: "Ana Martínez",
-      email: "ana.martinez@empresa.com",
-      role: "Editor",
-      avatar: "AM",
-      phone: "+52 55 5555 1234",
-      lastAccess: "2025-09-10 09:20",
-      banca: "segundo-piso"
+  // Plataforma seleccionada: se guarda el id y se deriva el objeto para que la vista
+  // refleje los cambios que llegan por la invalidación de la caché.
+  const selectedPlataforma = useMemo(
+    () => plataformas.find((plataforma) => plataforma.id === selectedPlataformaId) || null,
+    [plataformas, selectedPlataformaId]
+  );
+  const selectedPlataformaInfo = useMemo(
+    () => plataformas.find((plataforma) => plataforma.id === selectedPlataformaInfoId) || null,
+    [plataformas, selectedPlataformaInfoId]
+  );
+
+  const cuentasPlataforma = selectedPlataforma
+    ? cuentasDePlataforma(selectedPlataforma.id)
+    : [];
+  const cuentasInfo = selectedPlataformaInfo
+    ? cuentasDePlataforma(selectedPlataformaInfo.id)
+    : [];
+
+  // Carga los archivos de la carpeta para calcular el progreso del modal.
+  const cargarArchivosProgreso = async (carpetaId) => {
+    setCargandoProgreso(true);
+    setArchivosProgreso(null);
+    try {
+      const respuesta = await archivosService.listar({ carpetaId });
+      const lista = Array.isArray(respuesta) ? respuesta : respuesta?.items || [];
+      setArchivosProgreso(lista.map(adaptArchivo));
+    } catch {
+      // Si no se pueden leer los archivos se muestra la explicación del progreso.
+      setArchivosProgreso(null);
+    } finally {
+      setCargandoProgreso(false);
     }
-  ]);
-
-  // Función para registrar actividad
-  const logActivity = (action, details) => {
-    const newActivity = {
-      id: activityLog.length + 1,
-      action,
-      details,
-      timestamp: new Date().toISOString(),
-      user: 'Usuario Actual'
-    };
-    setActivityLog(prev => [newActivity, ...prev]);
   };
 
   // Función para abrir modal de progreso
   const openProgressModal = (folder) => {
     setSelectedFolderForProgress(folder);
     setShowProgressModal(true);
+    if (folder?.id) cargarArchivosProgreso(folder.id);
   };
 
   // Función para cerrar modal de progreso
   const closeProgressModal = () => {
     setShowProgressModal(false);
     setSelectedFolderForProgress(null);
+    setArchivosProgreso(null);
   };
 
-  // Función para calcular el porcentaje de progreso
-  const calculateProgress = (folder) => {
-    if (!folder.documentos || folder.documentos === 0) return 0;
-    const completedDocs = Math.floor(folder.documentos * 0.65);
-    return Math.round((completedDocs / folder.documentos) * 100);
-  };
+  // Datos derivados para la barra de progreso del modal de progreso.
+  const progresoDocumentos = useMemo(() => {
+    const carpeta = selectedFolderForProgress;
+    if (!carpeta) {
+      return { total: 0, conArchivo: 0, pendientes: 0, porcentaje: 0, infoDisponible: false };
+    }
 
-  // Función para abrir modal de subir archivo
-  const handleUploadClick = () => {
+    const archivos = archivosProgreso || [];
+    const declarados = Math.max(
+      Number(carpeta.documentos) || 0,
+      Number(carpeta.totalArchivos) || 0
+    );
+    const total = Math.max(declarados, archivos.length);
+    const conArchivo = archivosProgreso !== null
+      ? Math.min(archivos.length, total)
+      : Math.min(Number(carpeta.totalArchivos) || 0, total);
+
+    return {
+      total,
+      conArchivo,
+      pendientes: Math.max(total - conArchivo, 0),
+      porcentaje: total > 0 ? Math.round((conArchivo / total) * 100) : 0,
+      infoDisponible: archivosProgreso !== null,
+    };
+  }, [selectedFolderForProgress, archivosProgreso]);
+
+  // Función para abrir modal de subir archivo (con carpeta destino opcional)
+  const handleUploadClick = (carpetaId = '') => {
+    setUploadFolderId(carpetaId ? String(carpetaId) : '');
     setShowUploadModal(true);
   };
 
@@ -395,10 +451,62 @@ const BancaSegundoPiso = () => {
     setShowUploadModal(false);
   };
 
-  // Función para procesar archivos subidos
-  const handleProcessUploadedFiles = (files) => {
-    logActivity('Subir Archivo', `${files.length} archivo(s) subido(s)`);
-    alert(`${files.length} archivo(s) subido(s) correctamente`);
+  const cargarArchivosCarpeta = async (carpetaId) => {
+    setCargandoDetalle(true);
+    try {
+      const respuesta = await archivosService.listar({ carpetaId });
+      const lista = Array.isArray(respuesta) ? respuesta : respuesta?.items || [];
+      setDetailFiles(lista.map(adaptArchivo));
+    } catch (error) {
+      toast.error(error.message || 'No se pudieron cargar los archivos');
+      setDetailFiles([]);
+    } finally {
+      setCargandoDetalle(false);
+    }
+  };
+
+  // Función para procesar archivos subidos: sube cada archivo a la carpeta elegida.
+  const handleProcessUploadedFiles = async (archivos, carpetaId) => {
+    const destino = carpetaId ? Number(carpetaId) : null;
+    let subidos = 0;
+    let ultimoError = null;
+
+    for (const archivo of archivos) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await subirArchivo.mutateAsync({ archivo, carpetaId: destino });
+        subidos += 1;
+      } catch (error) {
+        ultimoError = error;
+      }
+    }
+
+    if (subidos > 0) toast.success(`${subidos} archivo(s) subido(s)`);
+    if (ultimoError) {
+      toast.error(ultimoError.message || 'No se pudieron subir todos los archivos');
+    }
+    if (detailFolder) await cargarArchivosCarpeta(detailFolder.id);
+    return subidos > 0 && !ultimoError;
+  };
+
+  const descargarArchivoDetalle = async (archivo) => {
+    try {
+      const { blob, nombre } = await archivosService.descargar(archivo.id);
+      guardarBlob(blob, nombre && nombre !== 'archivo' ? nombre : archivo.nombre);
+      toast.success('Descarga iniciada');
+    } catch (error) {
+      toast.error(error.message || 'No se pudo descargar el archivo');
+    }
+  };
+
+  const eliminarArchivoDetalle = async (archivo) => {
+    try {
+      await eliminarArchivo.mutateAsync(archivo.id);
+      toast.success('Archivo eliminado');
+      if (detailFolder) await cargarArchivosCarpeta(detailFolder.id);
+    } catch (error) {
+      toast.error(error.message || 'No se pudo eliminar el archivo');
+    }
   };
 
   // Función para seleccionar/deseleccionar item
@@ -410,38 +518,33 @@ const BancaSegundoPiso = () => {
     );
   };
 
-  // Función para copiar
+  // Función para copiar (el portapapeles vive en memoria del componente)
   const handleCopy = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para copiar');
+      toast.error('Selecciona al menos un elemento para copiar');
       return;
     }
     
-    const itemsToCopy = selectedItems.map(itemId => {
-      const carpeta = carpetas.find(c => c.id === itemId);
-      if (carpeta) {
-        return { ...carpeta };
-      }
-      return { id: itemId, nombre: itemId };
-    });
+    const itemsToCopy = carpetas
+      .filter(carpeta => selectedItems.includes(carpeta.id))
+      .map(carpeta => ({ ...carpeta }));
     
     setClipboard({ items: itemsToCopy, action: 'copy' });
-    logActivity('Copiar', `${selectedItems.length} elemento(s) copiado(s)`);
-    alert(`${selectedItems.length} elemento(s) copiado(s)`);
+    toast.success(`${itemsToCopy.length} elemento(s) copiado(s)`);
   };
 
   // Función para obtener nombre incremental
   const getIncrementalName = (baseName) => {
-    const existingNames = carpetas.map(c => c.nombre);
+    const existingNames = carpetas.map(c => (c.nombre || '').toLowerCase());
     
-    if (!existingNames.includes(baseName)) {
+    if (!existingNames.includes(baseName.toLowerCase())) {
       return baseName;
     }
     
     let counter = 1;
     let newName = `${baseName} (${counter})`;
     
-    while (existingNames.includes(newName)) {
+    while (existingNames.includes(newName.toLowerCase())) {
       counter++;
       newName = `${baseName} (${counter})`;
     }
@@ -449,37 +552,39 @@ const BancaSegundoPiso = () => {
     return newName;
   };
 
-  // Función para pegar
-  const handlePaste = () => {
+  // Función para pegar: el backend no expone "copiar carpeta", así que se crea
+  // una carpeta nueva con el nombre incremental en la misma ubicación.
+  const handlePaste = async () => {
     if (clipboard.items.length === 0) {
-      alert('No hay elementos en el portapapeles');
+      toast.error('No hay elementos en el portapapeles');
       return;
     }
-    
-    const newCarpetas = clipboard.items.map(item => {
-      const newName = getIncrementalName(item.nombre);
-      return {
-        ...item,
-        id: Date.now() + Math.random(),
-        nombre: newName
-      };
-    });
-    
-    setCarpetas(prev => [...prev, ...newCarpetas]);
-    const pastedNames = newCarpetas.map(c => c.nombre).join(', ');
-    logActivity('Pegar', `Carpetas pegadas: ${pastedNames}`);
-    alert(`${newCarpetas.length} elemento(s) pegado(s)`);
-    setSelectedItems([]);
+
+    try {
+      for (const item of clipboard.items) {
+        // eslint-disable-next-line no-await-in-loop
+        await crearCarpeta.mutateAsync({
+          nombre: getIncrementalName(item.nombre),
+          carpetaPadreId: item.carpetaPadreId ?? null,
+          moduloOrigen: item.moduloOrigen || 'banca_segundopiso',
+          tipoPersona: item.tipoPersona || null,
+        });
+      }
+      toast.success(`${clipboard.items.length} elemento(s) pegado(s)`);
+      setSelectedItems([]);
+    } catch (error) {
+      toast.error(error.message || 'No se pudieron pegar los elementos');
+    }
   };
 
   // Función para renombrar
   const handleRename = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona un elemento para renombrar');
+      toast.error('Selecciona un elemento para renombrar');
       return;
     }
     if (selectedItems.length > 1) {
-      alert('Solo puedes renombrar un elemento a la vez');
+      toast.error('Solo puedes renombrar un elemento a la vez');
       return;
     }
     
@@ -491,144 +596,145 @@ const BancaSegundoPiso = () => {
     }
   };
 
-  // Función para confirmar renombrado
-  const confirmRename = () => {
-    if (!newItemName || !newItemName.trim()) {
-      alert('El nombre no puede estar vacío');
-      return;
-    }
-    
-    if (itemToRename.id) {
-      setCarpetas(prev => prev.map(c => 
-        c.id === itemToRename.id ? { ...c, nombre: newItemName.trim() } : c
-      ));
-      logActivity('Renombrar', `"${itemToRename.nombre}" renombrado a "${newItemName.trim()}"`);
-    }
-    
-    setShowRenameModal(false);
-    setItemToRename(null);
-    setNewItemName('');
-  };
-
   // Función para mover
   const handleMove = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para mover');
+      toast.error('Selecciona al menos un elemento para mover');
       return;
     }
     setShowMoveModal(true);
   };
 
-  // Función para confirmar movimiento
-  const confirmMove = () => {
-    if (!moveDestination) {
-      alert('Selecciona una carpeta de destino');
-      return;
-    }
-    
-    const destinationCarpeta = carpetas.find(c => c.id === moveDestination);
-    logActivity(
-      'Mover', 
-      `${selectedItems.length} elemento(s) movido(s) a "${destinationCarpeta?.nombre}"`
-    );
-    
-    setShowMoveModal(false);
-    setMoveDestination(null);
-    setSelectedItems([]);
-    alert(`Elementos movidos a "${destinationCarpeta?.nombre}" correctamente`);
-  };
-
   // Función para eliminar
   const handleDelete = () => {
     if (selectedItems.length === 0) {
-      alert('Selecciona al menos un elemento para eliminar');
+      toast.error('Selecciona al menos un elemento para eliminar');
       return;
     }
     setShowDeleteModal(true);
   };
 
-  // Función para confirmar eliminación
-  const confirmDelete = () => {
-    const deletedNames = carpetas
-      .filter(c => selectedItems.includes(c.id))
-      .map(c => c.nombre)
-      .join(', ');
-    
-    setCarpetas(prev => prev.filter(c => !selectedItems.includes(c.id)));
-    logActivity('Eliminar', `Eliminado(s): ${deletedNames}`);
-    setShowDeleteModal(false);
-    setSelectedItems([]);
-    alert('Elemento(s) eliminado(s) correctamente');
-  };
-
-  // Función para filtrar carpetas
-  const filteredCarpetas = carpetas.filter(carpeta =>
-    carpeta.nombre.toLowerCase().includes(searchTerm.toLowerCase())
+  // Carpetas compartidas: ids de carpetas con compartición vigente.
+  const idsCarpetasCompartidas = useMemo(
+    () =>
+      new Set(
+        compartidas
+          .filter(
+            (c) => normalizarTexto(c.tipoRecurso) === 'carpeta' && c.activo && !c.expirada
+          )
+          .map((c) => Number(c.recursoId))
+      ),
+    [compartidas]
   );
 
-  // Función para abrir carpeta
+  // Búsqueda, pestaña y ordenamiento sobre las carpetas del módulo.
+  const filteredCarpetas = useMemo(() => {
+    const termino = normalizarTexto(searchTerm);
+    let lista = carpetas.filter((carpeta) =>
+      normalizarTexto(carpeta.nombre).includes(termino)
+    );
+
+    if (tabCarpetas === 'compartidas') {
+      lista = lista.filter((carpeta) => idsCarpetasCompartidas.has(Number(carpeta.id)));
+    } else if (tabCarpetas === 'recientes') {
+      lista = [...lista].sort((a, b) => Number(b.id || 0) - Number(a.id || 0)).slice(0, 5);
+    }
+
+    const comparadores = {
+      'nombre-asc': (a, b) => a.nombre.localeCompare(b.nombre, 'es'),
+      'nombre-desc': (a, b) => b.nombre.localeCompare(a.nombre, 'es'),
+      documentos: (a, b) => (b.totalArchivos || 0) - (a.totalArchivos || 0),
+      recientes: (a, b) => Number(b.id || 0) - Number(a.id || 0),
+    };
+
+    return [...lista].sort(comparadores[orden] || comparadores['nombre-asc']);
+  }, [carpetas, searchTerm, tabCarpetas, orden, idsCarpetasCompartidas]);
+
+  // Función para abrir carpeta: modal con los archivos reales de la carpeta.
   const openFolder = (carpeta) => {
-    alert(`Abriendo carpeta: ${carpeta.nombre}\n\nDocumentos: ${carpeta.documentos}\nTamaño: ${carpeta.documentos * 5} MB`);
-    logActivity('Carpeta abierta', `Se abrió la carpeta "${carpeta.nombre}"`);
+    setDetailFolder(carpeta);
+    cargarArchivosCarpeta(carpeta.id);
   };
 
   // Función para confirmar renombrado
   const confirmRenameModal = () => {
+    if (!itemToRename?.id) return;
     if (!newItemName || !newItemName.trim()) {
-      alert('El nombre no puede estar vacío');
+      toast.error('El nombre no puede estar vacío');
       return;
     }
-    
-    if (itemToRename?.id) {
-      setCarpetas(prev => prev.map(c => 
-        c.id === itemToRename.id ? { ...c, nombre: newItemName.trim() } : c
-      ));
-      logActivity('Renombrar', `"${itemToRename.nombre}" renombrado a "${newItemName.trim()}"`);
-    }
-    
-    setShowRenameModal(false);
-    setItemToRename(null);
-    setNewItemName('');
-    alert('Carpeta renombrada correctamente');
+
+    renombrarCarpeta.mutate(
+      { id: itemToRename.id, nombre: newItemName.trim() },
+      {
+        onSuccess: () => {
+          toast.success('Carpeta renombrada');
+          setShowRenameModal(false);
+          setItemToRename(null);
+          setNewItemName('');
+        },
+        onError: (error) => toast.error(error.message || 'No se pudo renombrar la carpeta'),
+      }
+    );
   };
 
   // Función para confirmar movimiento
   const confirmMoveModal = () => {
     if (!moveDestination) {
-      alert('Selecciona una carpeta de destino');
+      toast.error('Selecciona una carpeta de destino');
       return;
     }
     
     const destinationCarpeta = carpetas.find(c => c.id === moveDestination);
-    logActivity(
-      'Mover', 
-      `${selectedItems.length} elemento(s) movido(s) a "${destinationCarpeta?.nombre}"`
+    const aMover = carpetas.filter(
+      c => selectedItems.includes(c.id) && c.id !== moveDestination
     );
-    
-    setShowMoveModal(false);
-    setMoveDestination(null);
-    setSelectedItems([]);
-    alert(`Elementos movidos a "${destinationCarpeta?.nombre}" correctamente`);
+
+    if (aMover.length === 0) {
+      toast.error('Selecciona carpetas distintas de la carpeta destino');
+      return;
+    }
+
+    Promise.all(
+      aMover.map(carpeta =>
+        moverCarpeta.mutateAsync({
+          id: carpeta.id,
+          nombre: carpeta.nombre,
+          carpetaPadreId: moveDestination,
+        })
+      )
+    )
+      .then(() => {
+        toast.success(`Elementos movidos a "${destinationCarpeta?.nombre}"`);
+        setShowMoveModal(false);
+        setMoveDestination(null);
+        setSelectedItems([]);
+      })
+      .catch((error) => toast.error(error.message || 'No se pudieron mover los elementos'));
   };
 
   // Función para confirmar eliminación
   const confirmDeleteModal = () => {
-    const deletedNames = carpetas
-      .filter(c => selectedItems.includes(c.id))
-      .map(c => c.nombre)
-      .join(', ');
-    
-    setCarpetas(prev => prev.filter(c => !selectedItems.includes(c.id)));
-    logActivity('Eliminar', `Eliminado(s): ${deletedNames}`);
-    setShowDeleteModal(false);
-    setSelectedItems([]);
-    alert('Elemento(s) eliminado(s) correctamente');
+    const aEliminar = carpetas.filter(c => selectedItems.includes(c.id));
+
+    if (aEliminar.length === 0) {
+      toast.error('Selecciona al menos un elemento para eliminar');
+      return;
+    }
+
+    Promise.all(aEliminar.map(carpeta => eliminarCarpeta.mutateAsync(carpeta.id)))
+      .then(() => {
+        toast.success('Elemento(s) eliminado(s) correctamente');
+        setShowDeleteModal(false);
+        setSelectedItems([]);
+      })
+      .catch((error) => toast.error(error.message || 'No se pudieron eliminar los elementos'));
   };
 
   // Función para compartir
   const handleShare = () => {
     if (selectedItems.length === 0) {
-      alert("Selecciona al menos una carpeta para compartir");
+      toast.error("Selecciona al menos una carpeta para compartir");
       return;
     }
     const carpeta = carpetas.find(c => c.id === selectedItems[0]);
@@ -643,77 +749,174 @@ const BancaSegundoPiso = () => {
   
   const confirmCreateFolder = () => {
     if (!newFolderName || !newFolderName.trim()) {
-      alert("El nombre de la carpeta no puede estar vacio");
+      toast.error("El nombre de la carpeta no puede estar vacio");
       return;
     }
-    
-    const newCarpeta = {
-      id: Date.now(),
-      nombre: newFolderName.trim(),
-      descripcion: `Carpeta de ${newFolderType}`,
-      documentos: 0,
-      fechaActualizacion: new Date().toLocaleDateString("es-ES"),
-      color: "blue",
-      borderColor: "border-blue-500",
-      tipo: newFolderType
-    };
-    
-    setCarpetas(prev => [...prev, newCarpeta]);
-    logActivity("Nueva carpeta", `Se creo la carpeta "${newFolderName.trim()}" de tipo ${newFolderType}`);
-    
-    setShowCreateFolderModal(false);
-    setNewFolderName("");
-    setNewFolderType("Persona Moral");
-    alert("Carpeta creada correctamente");
+
+    crearCarpeta.mutate(
+      {
+        nombre: newFolderName.trim(),
+        carpetaPadreId: null,
+        moduloOrigen: 'banca_segundopiso',
+        tipoPersona: tipoPersonaApi(newFolderType),
+      },
+      {
+        onSuccess: () => {
+          toast.success('Carpeta creada correctamente');
+          setShowCreateFolderModal(false);
+          setNewFolderName("");
+          setNewFolderType("Persona Moral");
+        },
+        onError: (error) => toast.error(error.message || 'No se pudo crear la carpeta'),
+      }
+    );
   };
   
   const openPermissionsModal = (carpeta) => {
     setSelectedFolderForPermissions(carpeta);
+    // Los permisos iniciales salen de las comparticiones reales de esa carpeta.
+    setFolderPermissions(prev => {
+      if (prev[carpeta.id]) return prev;
+      const inicial = {};
+      compartidas
+        .filter(
+          (c) =>
+            normalizarTexto(c.tipoRecurso) === 'carpeta' &&
+            Number(c.recursoId) === Number(carpeta.id) &&
+            c.activo &&
+            !c.expirada
+        )
+        .forEach((c) => {
+          const permisos = {
+            ver: c.permissions.ver,
+            modificar: c.permissions.modificar,
+            eliminar: c.permissions.eliminar,
+            imprimir: c.permissions.imprimir,
+          };
+          inicial[c.usuarioDestinoId] = {
+            comparticionId: c.id,
+            fechaExpiracionISO: c.fechaExpiracionISO,
+            ...permisos,
+            // Copia del estado guardado para no reenviar permisos sin cambios.
+            inicial: permisos,
+          };
+        });
+      return { ...prev, [carpeta.id]: inicial };
+    });
     setShowPermissionsModal(true);
   };
   
   const updatePermission = (userId, permission, value) => {
+    if (!selectedFolderForPermissions) return;
     setFolderPermissions(prev => ({
       ...prev,
       [selectedFolderForPermissions.id]: {
         ...prev[selectedFolderForPermissions.id],
         [userId]: {
+          ...SIN_PERMISOS,
           ...prev[selectedFolderForPermissions.id]?.[userId],
           [permission]: value
         }
       }
     }));
   };
-  
-  const savePermissionChanges = () => {
-    logActivity("Permisos actualizados", `Se actualizaron los permisos de la carpeta "${selectedFolderForPermissions.nombre}"`);
-    setShowPermissionsModal(false);
-    alert("Permisos guardados correctamente");
+
+  const permisosDeUsuario = (userId) => {
+    if (!selectedFolderForPermissions) return SIN_PERMISOS;
+    return folderPermissions[selectedFolderForPermissions.id]?.[userId] || SIN_PERMISOS;
   };
+
+  /**
+   * El API solo acepta niveles ("ver", "leer", "editar", "compartir") y la interfaz
+   * tiene cuatro casillas: se envía el nivel más alto marcado. "Eliminar" se traduce
+   * a "compartir" porque no existe un nivel de borrado en el contrato actual.
+   */
+  const nivelDesdePermisos = (permisos) => {
+    if (permisos.eliminar) return 'compartir';
+    if (permisos.modificar) return 'editar';
+    if (permisos.imprimir) return 'leer';
+    if (permisos.ver) return 'ver';
+    return null;
+  };
+
+  const savePermissionChanges = async () => {
+    const carpeta = selectedFolderForPermissions;
+    if (!carpeta) return;
+
+    const entradas = Object.entries(folderPermissions[carpeta.id] || {});
+    const operaciones = [];
+
+    const CLAVES_PERMISO = ['ver', 'modificar', 'eliminar', 'imprimir'];
+
+    entradas.forEach(([usuarioId, permisos]) => {
+      const nivel = nivelDesdePermisos(permisos);
+      if (permisos.comparticionId) {
+        const sinCambios =
+          permisos.inicial &&
+          CLAVES_PERMISO.every((clave) => Boolean(permisos.inicial[clave]) === Boolean(permisos[clave]));
+        if (sinCambios) return;
+        if (!nivel) {
+          operaciones.push(revocarComparticion.mutateAsync(permisos.comparticionId));
+        } else {
+          operaciones.push(
+            actualizarComparticion.mutateAsync({
+              id: permisos.comparticionId,
+              payload: { permiso: nivel, fechaExpiracion: permisos.fechaExpiracionISO || null },
+            })
+          );
+        }
+      } else if (nivel) {
+        operaciones.push(
+          compartirCarpeta.mutateAsync({
+            tipoRecurso: 'carpeta',
+            recursoId: carpeta.id,
+            usuarioDestinoId: Number(usuarioId),
+            permiso: nivel,
+          })
+        );
+      }
+    });
+
+    if (operaciones.length === 0) {
+      setShowPermissionsModal(false);
+      return;
+    }
+
+    try {
+      await Promise.all(operaciones);
+      toast.success('Permisos actualizados');
+      setShowPermissionsModal(false);
+    } catch (error) {
+      toast.error(error.message || 'No se pudieron guardar los permisos');
+    }
+  };
+
   // Función para manejar vista de información
   const handleViewInfo = (plataforma) => {
-    setSelectedPlataformaInfo(plataforma);
+    setSelectedPlataformaInfoId(plataforma.id);
     setShowInfoModal(true);
   };
 
   const handleCreate = () => {
-    const newPlataforma = {
-      id: Math.max(...plataformas.map((p) => p.id)) + 1,
-      nombrePlataforma: formData.nombrePlataforma,
-      descripcion: formData.descripcion,
-      activo: formData.activo,
-      fechaCreacion: new Date().toLocaleDateString('es-ES') + ', ' + new Date().toLocaleTimeString('es-ES', { hour12: false }),
-      direccion: "Dirección por definir",
-      telefono: "+52 55 0000 0000",
-      email: "contacto@plataforma.mx",
-      sitioWeb: "www.plataforma.mx",
-      rfc: "PLT970519DU0",
-      representanteLegal: "Por definir",
-      cuentas: []
-    };
-    setPlataformas([...plataformas, newPlataforma]);
-    setFormData({ nombrePlataforma: "", descripcion: "", activo: true });
-    setIsCreateDialogOpen(false);
+    if (!formData.nombrePlataforma?.trim()) {
+      toast.error('El nombre de la plataforma es obligatorio');
+      return;
+    }
+
+    crearPlataforma.mutate(
+      toApiPlataforma({
+        ...formData,
+        codigo: codigoDesdeNombre(formData.nombrePlataforma),
+      }),
+      {
+        onSuccess: () => {
+          toast.success('Plataforma registrada');
+          setFormData(PLATAFORMA_FORM_VACIO);
+          setIsCreateDialogOpen(false);
+        },
+        onError: (error) => toast.error(error.message || 'No se pudo registrar la plataforma'),
+      }
+    );
   };
 
   const handleEdit = (plataforma) => {
@@ -727,27 +930,55 @@ const BancaSegundoPiso = () => {
   };
 
   const handleUpdate = () => {
-    if (editingPlataforma) {
-      setPlataformas(
-        plataformas.map((plataforma) =>
-          plataforma.id === editingPlataforma.id ? { ...plataforma, ...formData } : plataforma,
-        ),
-      );
-      setEditingPlataforma(null);
-      setFormData({ nombrePlataforma: "", descripcion: "", activo: true });
-      setIsEditDialogOpen(false);
-    }
+    if (!editingPlataforma) return;
+
+    actualizarPlataforma.mutate(
+      {
+        id: editingPlataforma.id,
+        payload: toApiPlataforma({
+          ...editingPlataforma,
+          ...formData,
+          codigo: editingPlataforma.codigo || codigoDesdeNombre(formData.nombrePlataforma),
+        }),
+      },
+      {
+        onSuccess: () => {
+          toast.success('Plataforma actualizada');
+          setEditingPlataforma(null);
+          setFormData(PLATAFORMA_FORM_VACIO);
+          setIsEditDialogOpen(false);
+        },
+        onError: (error) => toast.error(error.message || 'No se pudo actualizar la plataforma'),
+      }
+    );
   };
 
   const handleDeletePlataforma = (id) => {
-    setPlataformas(plataformas.filter((plataforma) => plataforma.id !== id));
+    eliminarPlataforma.mutate(id, {
+      onSuccess: () => {
+        toast.success('Plataforma desactivada');
+        if (selectedPlataformaId === id) {
+          setShowCuentasView(false);
+          setSelectedPlataformaId(null);
+        }
+      },
+      onError: (error) => toast.error(error.message || 'No se pudo desactivar la plataforma'),
+    });
   };
 
   const toggleActivo = (id) => {
-    setPlataformas(
-      plataformas.map((plataforma) =>
-        plataforma.id === id ? { ...plataforma, activo: !plataforma.activo } : plataforma,
-      ),
+    const plataforma = plataformas.find((p) => p.id === id);
+    if (!plataforma) return;
+
+    actualizarPlataforma.mutate(
+      {
+        id,
+        payload: toApiPlataforma({ ...plataforma, activo: !plataforma.activo }),
+      },
+      {
+        onSuccess: () => toast.success('Estado operativo actualizado'),
+        onError: (error) => toast.error(error.message || 'No se pudo cambiar el estado'),
+      }
     );
   };
 
@@ -757,7 +988,7 @@ const BancaSegundoPiso = () => {
 
   // Función para obtener el icono de la plataforma
   const getPlatformIcon = (platformName) => {
-    return platformIcons[platformName.toUpperCase()] || null;
+    return platformIcons[(platformName || '').toUpperCase()] || null;
   };
 
   const getFolderIcon = (color) => {
@@ -782,59 +1013,42 @@ const BancaSegundoPiso = () => {
 
   // Función para manejar clic en plataforma
   const handlePlataformaClick = (plataforma) => {
-    setSelectedPlataforma(plataforma);
+    setSelectedPlataformaId(plataforma.id);
     setShowCuentasView(true);
   };
 
   // Función para volver a la vista de plataformas
   const handleBackToPlataformas = () => {
     setShowCuentasView(false);
-    setSelectedPlataforma(null);
+    setSelectedPlataformaId(null);
   };
 
   // Funciones para CRUD de cuentas
   const handleCreateCuenta = () => {
     if (!selectedPlataforma) return;
-    
-    const newCuenta = {
-      id: Math.max(...selectedPlataforma.cuentas.map((c) => c.id), 0) + 1,
-      ...cuentaFormData
-    };
-    
-    const updatedPlataformas = plataformas.map(plataforma => 
-      plataforma.id === selectedPlataforma.id 
-        ? { ...plataforma, cuentas: [...plataforma.cuentas, newCuenta] }
-        : plataforma
-    );
-    
-    setPlataformas(updatedPlataformas);
-    setSelectedPlataforma({...selectedPlataforma, cuentas: [...selectedPlataforma.cuentas, newCuenta]});
-    setCuentaFormData({
-      numeroCuenta: "",
-      clabe: "",
-      sucursal: "",
-      cliente: "",
-      telefono: "",
-      correo: "",
-      domicilio: "",
-      firmante: "",
-      estatus: "Activa"
+
+    crearCuenta.mutate(toApiCuentaFintech(cuentaFormData, selectedPlataforma.id), {
+      onSuccess: () => {
+        toast.success('Cuenta agregada');
+        setCuentaFormData(CUENTA_FORM_VACIO);
+        setIsCreateCuentaDialogOpen(false);
+      },
+      onError: (error) => toast.error(error.message || 'No se pudo agregar la cuenta'),
     });
-    setIsCreateCuentaDialogOpen(false);
   };
 
   const handleEditCuenta = (cuenta) => {
     setEditingCuenta(cuenta);
     setCuentaFormData({
-      numeroCuenta: cuenta.numeroCuenta,
-      clabe: cuenta.clabe,
-      sucursal: cuenta.sucursal,
-      cliente: cuenta.cliente,
-      telefono: cuenta.telefono,
-      correo: cuenta.correo,
-      domicilio: cuenta.domicilio || "",
-      firmante: cuenta.firmante,
-      estatus: cuenta.estatus
+      numeroCuenta: cuenta.numeroCuenta || '',
+      clabe: cuenta.clabe || '',
+      sucursal: cuenta.sucursal || '',
+      cliente: cuenta.cliente || '',
+      telefono: cuenta.telefono || '',
+      correo: cuenta.correo || '',
+      domicilio: cuenta.domicilio || '',
+      firmante: cuenta.firmante || '',
+      estatus: cuenta.estatus || 'Activa'
     });
     setIsEditCuentaDialogOpen(true);
   };
@@ -853,100 +1067,83 @@ const BancaSegundoPiso = () => {
 
   // Nueva función para confirmar eliminación
   const confirmDeleteCuenta = () => {
-    if (!deletingCuentaId || !selectedPlataforma) return;
-    
-    const updatedCuentas = selectedPlataforma.cuentas.filter(cuenta => cuenta.id !== deletingCuentaId);
-    const updatedPlataforma = { ...selectedPlataforma, cuentas: updatedCuentas };
-    
-    const updatedPlataformas = plataformas.map(plataforma =>
-      plataforma.id === selectedPlataforma.id ? updatedPlataforma : plataforma
-    );
-    
-    setPlataformas(updatedPlataformas);
-    setSelectedPlataforma(updatedPlataforma);
-    setIsDeleteCuentaDialogOpen(false);
-    setDeletingCuentaId(null);
+    if (!deletingCuentaId) return;
+
+    eliminarCuenta.mutate(deletingCuentaId, {
+      onSuccess: () => {
+        toast.success('Cuenta eliminada');
+        setIsDeleteCuentaDialogOpen(false);
+        setDeletingCuentaId(null);
+      },
+      onError: (error) => toast.error(error.message || 'No se pudo eliminar la cuenta'),
+    });
   };
 
   const handleUpdateCuenta = () => {
     if (!editingCuenta || !selectedPlataforma) return;
-    
-    const updatedCuentas = selectedPlataforma.cuentas.map(cuenta =>
-      cuenta.id === editingCuenta.id ? { ...cuenta, ...cuentaFormData } : cuenta
-    );
-    
-    const updatedPlataforma = { ...selectedPlataforma, cuentas: updatedCuentas };
-    
-    const updatedPlataformas = plataformas.map(plataforma =>
-      plataforma.id === selectedPlataforma.id ? updatedPlataforma : plataforma
-    );
-    
-    setPlataformas(updatedPlataformas);
-    setSelectedPlataforma(updatedPlataforma);
-    setEditingCuenta(null);
-    setCuentaFormData({
-      numeroCuenta: "",
-      clabe: "",
-      sucursal: "",
-      cliente: "",
-      telefono: "",
-      correo: "",
-      domicilio: "",
-      firmante: "",
-      estatus: "Activa"
-    });
-    setIsEditCuentaDialogOpen(false);
-  };
 
-  const handleDeleteCuenta = (cuentaId) => {
-    if (!selectedPlataforma) return;
-    
-    const updatedCuentas = selectedPlataforma.cuentas.filter(cuenta => cuenta.id !== cuentaId);
-    const updatedPlataforma = { ...selectedPlataforma, cuentas: updatedCuentas };
-    
-    const updatedPlataformas = plataformas.map(plataforma =>
-      plataforma.id === selectedPlataforma.id ? updatedPlataforma : plataforma
+    actualizarCuenta.mutate(
+      {
+        id: editingCuenta.id,
+        payload: toApiCuentaFintech(cuentaFormData, selectedPlataforma.id),
+      },
+      {
+        onSuccess: () => {
+          toast.success('Cuenta actualizada');
+          setEditingCuenta(null);
+          setCuentaFormData(CUENTA_FORM_VACIO);
+          setIsEditCuentaDialogOpen(false);
+        },
+        onError: (error) => toast.error(error.message || 'No se pudo actualizar la cuenta'),
+      }
     );
-    
-    setPlataformas(updatedPlataformas);
-    setSelectedPlataforma(updatedPlataforma);
   };
 
   const toggleCuentaEstatus = (cuentaId) => {
     if (!selectedPlataforma) return;
-    
-    const updatedCuentas = selectedPlataforma.cuentas.map(cuenta =>
-      cuenta.id === cuentaId 
-        ? { ...cuenta, estatus: cuenta.estatus === 'Activa' ? 'Suspendida' : 'Activa' }
-        : cuenta
+
+    const cuenta = cuentasDePlataforma(selectedPlataforma.id).find((c) => c.id === cuentaId);
+    if (!cuenta) return;
+
+    const nuevoEstatus = normalizarTexto(cuenta.estatus) === 'activa' ? 'Suspendida' : 'Activa';
+
+    actualizarCuenta.mutate(
+      {
+        id: cuenta.id,
+        payload: toApiCuentaFintech(
+          { ...cuenta, estatus: nuevoEstatus },
+          selectedPlataforma.id
+        ),
+      },
+      {
+        onSuccess: () => toast.success('Estatus de la cuenta actualizado'),
+        onError: (error) => toast.error(error.message || 'No se pudo cambiar el estatus'),
+      }
     );
-    
-    const updatedPlataforma = { ...selectedPlataforma, cuentas: updatedCuentas };
-    
-    const updatedPlataformas = plataformas.map(plataforma =>
-      plataforma.id === selectedPlataforma.id ? updatedPlataforma : plataforma
-    );
-    
-    setPlataformas(updatedPlataformas);
-    setSelectedPlataforma(updatedPlataforma);
   };
 
   // Calcular estadísticas
   const totalPlataformas = plataformas.length;
   const plataformasActivas = plataformas.filter(p => p.activo).length;
   const plataformasInactivas = totalPlataformas - plataformasActivas;
-  const tasaActividad = totalPlataformas > 0 ? ((plataformasActivas / totalPlataformas) * 100).toFixed(1) : 0;
+  const tasaActividad = totalPlataformas > 0 ? ((plataformasActivas / totalPlataformas) * 100).toFixed(1) : '0.0';
 
   // Calcular estadísticas de carpetas
   const totalCategorias = carpetas.length;
-  const totalDocumentos = carpetas.reduce((sum, carpeta) => sum + carpeta.documentos, 0);
-  const instituciones = 6; // Número fijo de instituciones
-  const disponibilidad = "99.9%"; // Disponibilidad del sistema
+  const totalDocumentos = carpetas.reduce((sum, carpeta) => sum + (carpeta.documentos || 0), 0);
+  const instituciones = totalPlataformas;
+  // Disponibilidad promedio reportada por las plataformas registradas.
+  const plataformasConDisponibilidad = plataformas.filter(
+    (p) => Number.isFinite(p.disponibilidad) && p.disponibilidad > 0
+  );
+  const disponibilidad = plataformasConDisponibilidad.length > 0
+    ? `${(plataformasConDisponibilidad.reduce((sum, p) => sum + p.disponibilidad, 0) / plataformasConDisponibilidad.length).toFixed(1)}%`
+    : '—';
 
   // Filtrar elementos según el término de búsqueda
   const filteredPlataformas = plataformas.filter(plataforma => 
-    plataforma.nombrePlataforma.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    plataforma.descripcion.toLowerCase().includes(searchTerm.toLowerCase())
+    normalizarTexto(plataforma.nombrePlataforma).includes(normalizarTexto(searchTerm)) ||
+    normalizarTexto(plataforma.descripcion).includes(normalizarTexto(searchTerm))
   );
 
   return (
@@ -1055,12 +1252,24 @@ const BancaSegundoPiso = () => {
                   </div>
                   <div className="flex items-center gap-3">
                     <button 
+                      onClick={() => handleUploadClick()}
                       className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors shadow-sm"
                     >
-                      <Download className="h-4 w-4" />
+                      <Upload className="h-4 w-4" />
                       Subir Archivo
                     </button>
+                    <button
+                      type="button"
+                      onClick={() => recargarCarpetas()}
+                      disabled={recargandoCarpetas}
+                      title="Actualizar carpetas"
+                      className="flex items-center gap-2 px-3 py-2.5 border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-lg font-medium transition-colors bg-white disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${recargandoCarpetas ? 'animate-spin' : ''}`} />
+                      Actualizar
+                    </button>
                     <button 
+                      onClick={handleCreateFolder}
                       className="flex items-center gap-2 px-4 py-2.5 border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-lg font-medium transition-colors bg-white"
                     >
                       <Plus className="h-4 w-4" />
@@ -1126,24 +1335,24 @@ const BancaSegundoPiso = () => {
 
                 {/* Pestañas de navegación */}
                 <div className="flex items-center gap-8 mb-6 border-b border-gray-200 bg-white px-4">
-                  <button 
-                    className="flex items-center gap-2 px-2 py-3 border-b-2 border-blue-600 text-blue-600 font-medium text-sm -mb-px transition-colors"
-                  >
-                    <FolderOpen className="h-4 w-4" />
-                    Mis Archivos
-                  </button>
-                  <button 
-                    className="flex items-center gap-2 px-2 py-3 border-b-2 border-transparent text-gray-600 hover:text-gray-900 font-medium text-sm -mb-px transition-colors"
-                  >
-                    <Share2 className="h-4 w-4" />
-                    Compartidos
-                  </button>
-                  <button 
-                    className="flex items-center gap-2 px-2 py-3 border-b-2 border-transparent text-gray-600 hover:text-gray-900 font-medium text-sm -mb-px transition-colors"
-                  >
-                    <Clock className="h-4 w-4" />
-                    Recientes
-                  </button>
+                  {[
+                    { clave: 'todas', etiqueta: 'Mis Archivos', Icono: FolderOpen },
+                    { clave: 'compartidas', etiqueta: 'Compartidos', Icono: Share2 },
+                    { clave: 'recientes', etiqueta: 'Recientes', Icono: Clock },
+                  ].map(({ clave, etiqueta, Icono }) => (
+                    <button
+                      key={clave}
+                      onClick={() => setTabCarpetas(clave)}
+                      className={`flex items-center gap-2 px-2 py-3 border-b-2 font-medium text-sm -mb-px transition-colors ${
+                        tabCarpetas === clave
+                          ? 'border-blue-600 text-blue-600'
+                          : 'border-transparent text-gray-600 hover:text-gray-900'
+                      }`}
+                    >
+                      <Icono className="h-4 w-4" />
+                      {etiqueta}
+                    </button>
+                  ))}
                 </div>
 
                 {/* Toolbar completa */}
@@ -1200,22 +1409,49 @@ const BancaSegundoPiso = () => {
                     </button>
                   </div>
                   <div className="flex items-center gap-1">
-                    <button 
-                      onClick={() => alert('Opciones de ordenamiento: Por nombre (A-Z), Por nombre (Z-A), Por fecha (Reciente), Por fecha (Antiguo)')}
-                      className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
-                    >
-                      <SortAsc className="h-4 w-4" />
-                      <span>Ordenar</span>
-                    </button>
+                    <div className="relative">
+                      <button 
+                        onClick={() => setMenuOrdenAbierto((abierto) => !abierto)}
+                        className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
+                      >
+                        <SortAsc className="h-4 w-4" />
+                        <span>Ordenar</span>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      {menuOrdenAbierto && (
+                        <div className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+                          {OPCIONES_ORDEN.map((opcion) => (
+                            <button
+                              key={opcion.valor}
+                              onClick={() => {
+                                setOrden(opcion.valor);
+                                setMenuOrdenAbierto(false);
+                              }}
+                              className={`block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 ${
+                                orden === opcion.valor ? 'font-medium text-blue-600' : 'text-gray-700'
+                              }`}
+                            >
+                              {opcion.etiqueta}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <button 
                       onClick={() => setViewMode('grid')}
-                      className="p-2 hover:bg-gray-100 rounded-md transition-colors bg-blue-50 text-blue-600"
+                      title="Vista de cuadrícula"
+                      className={`p-2 rounded-md transition-colors ${
+                        viewMode === 'grid' ? 'bg-blue-50 text-blue-600' : 'text-gray-700 hover:bg-gray-100'
+                      }`}
                     >
                       <Grid3X3 className="h-4 w-4" />
                     </button>
                     <button 
                       onClick={() => setViewMode('list')}
-                      className="p-2 hover:bg-gray-100 rounded-md transition-colors text-gray-700"
+                      title="Vista de lista"
+                      className={`p-2 rounded-md transition-colors ${
+                        viewMode === 'list' ? 'bg-blue-50 text-blue-600' : 'text-gray-700 hover:bg-gray-100'
+                      }`}
                     >
                       <List className="h-4 w-4" />
                     </button>
@@ -1233,14 +1469,40 @@ const BancaSegundoPiso = () => {
                       onChange={(e) => setSearchTerm(e.target.value)}
                       className="w-full pl-11 pr-12 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white text-sm"
                     />
-                    <button className="absolute right-3 top-1/2 transform -translate-y-1/2 p-1.5 hover:bg-gray-100 rounded">
-                      <Settings className="h-4 w-4 text-gray-400" />
+                    <button
+                      type="button"
+                      onClick={() => recargarCarpetas()}
+                      disabled={recargandoCarpetas}
+                      title="Actualizar carpetas"
+                      className="absolute right-3 top-1/2 transform -translate-y-1/2 p-1.5 hover:bg-gray-100 rounded disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 text-gray-400 ${recargandoCarpetas ? 'animate-spin' : ''}`} />
                     </button>
                   </div>
                 </div>
 
                 
+                {/* Estado de carga y error de las carpetas */}
+                {errorCarpetas && (
+                  <BloqueError
+                    mensaje={`No se pudieron cargar las carpetas${errorCarpetasDetalle?.message ? `: ${errorCarpetasDetalle.message}` : '.'}`}
+                    onReintentar={recargarCarpetas}
+                    reintentando={recargandoCarpetas}
+                  />
+                )}
+
                 {/* Grid de Carpetas */}
+                {cargandoCarpetas ? (
+                  <BloqueCargando texto="Cargando carpetas…" />
+                ) : filteredCarpetas.length === 0 ? (
+                  <div className="bg-white border border-gray-200 rounded-lg p-8 text-center text-sm text-gray-500">
+                    {carpetas.length === 0
+                      ? 'Todavía no hay carpetas registradas en este módulo.'
+                      : tabCarpetas === 'compartidas'
+                      ? 'Ninguna carpeta de este módulo está compartida.'
+                      : 'No hay carpetas que coincidan con la búsqueda.'}
+                  </div>
+                ) : viewMode === 'grid' ? (
                 <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
                   {filteredCarpetas.map((carpeta) => (
                     <div
@@ -1253,6 +1515,7 @@ const BancaSegundoPiso = () => {
                         <input
                           type="checkbox"
                           checked={selectedItems.includes(carpeta.id)}
+                          onClick={(e) => e.stopPropagation()}
                           onChange={() => toggleSelectItem(carpeta.id)}
                           className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"
                         />
@@ -1275,9 +1538,10 @@ const BancaSegundoPiso = () => {
                         <button
                           onClick={(e) => {
                             e.stopPropagation();
-                            handleUploadClick();
+                            openPermissionsModal(carpeta);
                           }}
                           className="flex items-center gap-1 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                          title="Compartir carpeta"
                         >
                           <UserCheck className="h-3 w-3" />
                           Compartir
@@ -1298,6 +1562,73 @@ const BancaSegundoPiso = () => {
                     </div>
                   ))}
                 </div>
+                ) : (
+                <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+                  <table className="w-full">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className="w-10 py-3 px-4" />
+                        <th className="text-left py-3 px-4 font-medium text-gray-900">Carpeta</th>
+                        <th className="text-left py-3 px-4 font-medium text-gray-900">Documentos</th>
+                        <th className="text-left py-3 px-4 font-medium text-gray-900">Tamaño</th>
+                        <th className="text-left py-3 px-4 font-medium text-gray-900">Última actualización</th>
+                        <th className="text-center py-3 px-4 font-medium text-gray-900">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {filteredCarpetas.map((carpeta) => (
+                        <tr key={carpeta.id} className="hover:bg-gray-50">
+                          <td className="py-3 px-4">
+                            <input
+                              type="checkbox"
+                              checked={selectedItems.includes(carpeta.id)}
+                              onChange={() => toggleSelectItem(carpeta.id)}
+                              className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"
+                            />
+                          </td>
+                          <td className="py-3 px-4">
+                            <button
+                              onClick={() => openFolder(carpeta)}
+                              className="flex items-center gap-2 text-sm font-medium text-gray-900 hover:text-blue-700"
+                            >
+                              <FolderOpen className="h-4 w-4 text-blue-500" />
+                              {carpeta.nombre}
+                            </button>
+                          </td>
+                          <td className="py-3 px-4 text-sm text-gray-600">{carpeta.totalArchivos || 0}</td>
+                          <td className="py-3 px-4 text-sm text-gray-600">{carpeta.tamanoLegible}</td>
+                          <td className="py-3 px-4 text-sm text-gray-600">{carpeta.fechaActualizacion}</td>
+                          <td className="py-3 px-4">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                onClick={() => openProgressModal(carpeta)}
+                                className="p-1 text-purple-600 hover:text-purple-800"
+                                title="Ver progreso de documentos"
+                              >
+                                <TrendingUp className="h-4 w-4" />
+                              </button>
+                              <button
+                                onClick={() => openPermissionsModal(carpeta)}
+                                className="p-1 text-blue-600 hover:text-blue-800"
+                                title="Compartir carpeta"
+                              >
+                                <UserCheck className="h-4 w-4" />
+                              </button>
+                              <button
+                                onClick={() => handleUploadClick(carpeta.id)}
+                                className="p-1 text-emerald-600 hover:text-emerald-800"
+                                title="Subir archivo a esta carpeta"
+                              >
+                                <Upload className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+                )}
               </>
             )}
 
@@ -1375,6 +1706,36 @@ const BancaSegundoPiso = () => {
                     </div>
                   </CardHeader>
                   <CardContent className="p-0">
+                    {errorPlataformas && (
+                      <div className="p-4">
+                        <BloqueError
+                          mensaje={`No se pudieron cargar las plataformas${errorPlataformasDetalle?.message ? `: ${errorPlataformasDetalle.message}` : '.'}`}
+                          onReintentar={recargarPlataformas}
+                          reintentando={recargandoPlataformas}
+                        />
+                      </div>
+                    )}
+                    {cargandoPlataformas ? (
+                      <BloqueCargando texto="Cargando plataformas…" />
+                    ) : plataformas.length === 0 ? (
+                    <div className="flex flex-col items-center justify-center gap-3 px-6 py-12 text-center">
+                      <div className="p-4 bg-blue-50 rounded-full">
+                        <Smartphone className="h-8 w-8 text-blue-600" />
+                      </div>
+                      <h4 className="text-base font-semibold text-gray-900">Aún no hay plataformas registradas</h4>
+                      <p className="text-sm text-gray-600 max-w-md">
+                        Registra tu primera plataforma fintech para consultar sus cuentas y su estado operativo.
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => setIsCreateDialogOpen(true)}
+                        className="mt-2 bg-blue-600 text-white hover:bg-blue-700 font-medium px-5 py-2 rounded-lg transition-colors flex items-center gap-2"
+                      >
+                        <Plus className="h-4 w-4" />
+                        Registrar plataforma
+                      </button>
+                    </div>
+                    ) : (
                     <div className="overflow-x-auto">
                       <table className="w-full">
                         <thead className="bg-gray-50 border-b border-gray-200">
@@ -1392,7 +1753,7 @@ const BancaSegundoPiso = () => {
                             <tr key={plataforma.id} className={`border-b border-gray-100 hover:bg-gray-50 ${index % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}`}>
                               <td className="py-3 px-4">
                                 <span className="text-sm text-gray-600 font-mono">
-                                  #{plataforma.id.toString().padStart(3, "0")}
+                                  #{String(plataforma.id ?? '').padStart(3, '0')}
                                 </span>
                               </td>
                               <td className="py-3 px-4">
@@ -1426,7 +1787,7 @@ const BancaSegundoPiso = () => {
                               </td>
                               <td className="py-3 px-4">
                                 <span className="text-sm text-gray-600">
-                                  FT{plataforma.id.toString().padStart(3, "0")}
+                                  {plataforma.codigo || '—'}
                                 </span>
                               </td>
                               <td className="py-3 px-4">
@@ -1489,6 +1850,7 @@ const BancaSegundoPiso = () => {
                         </tbody>
                       </table>
                     </div>
+                    )}
                   </CardContent>
                 </Card>
               </>
@@ -1533,7 +1895,7 @@ const BancaSegundoPiso = () => {
                             {selectedPlataforma.activo ? "Operativo" : "Inactivo"}
                           </span>
                           <span className="text-xs text-gray-200">
-                            {selectedPlataforma.cuentas.length} cuenta(s) registrada(s)
+                            {cuentasPlataforma.length} cuenta(s) registrada(s)
                           </span>
                         </div>
                       </div>
@@ -1564,6 +1926,18 @@ const BancaSegundoPiso = () => {
                     </div>
                   </CardHeader>
                   <CardContent className="p-0">
+                    {errorCuentas && (
+                      <div className="p-4">
+                        <BloqueError
+                          mensaje={`No se pudieron cargar las cuentas${errorCuentasDetalle?.message ? `: ${errorCuentasDetalle.message}` : '.'}`}
+                          onReintentar={recargarCuentas}
+                          reintentando={recargandoCuentas}
+                        />
+                      </div>
+                    )}
+                    {cargandoCuentas ? (
+                      <BloqueCargando texto="Cargando cuentas…" />
+                    ) : (
                     <div className="overflow-x-auto">
                       <table className="w-full">
                         <thead className="bg-gray-50 border-b border-gray-200">
@@ -1579,7 +1953,7 @@ const BancaSegundoPiso = () => {
                           </tr>
                         </thead>
                         <tbody>
-                          {selectedPlataforma.cuentas.map((cuenta, index) => (
+                          {cuentasPlataforma.map((cuenta, index) => (
                             <tr key={cuenta.id} className={`border-b border-gray-100 hover:bg-gray-50 ${index % 2 === 0 ? 'bg-white' : 'bg-gray-50/50'}`}>
                               <td className="py-3 px-4">
                                 <div className="text-sm font-medium text-gray-900">{cuenta.numeroCuenta}</div>
@@ -1647,6 +2021,7 @@ const BancaSegundoPiso = () => {
                         </tbody>
                       </table>
                     </div>
+                    )}
                   </CardContent>
                 </Card>
               </div>
@@ -1704,7 +2079,7 @@ const BancaSegundoPiso = () => {
                       <Hash className="h-4 w-4 text-gray-400" />
                       <div>
                         <span className="text-sm text-gray-500">Código:</span>
-                        <span className="ml-2 font-medium">FT{selectedPlataformaInfo.id.toString().padStart(3, "0")}</span>
+                        <span className="ml-2 font-medium">{selectedPlataformaInfo.codigo || '—'}</span>
                       </div>
                     </div>
                     <div className="flex items-center gap-3">
@@ -1792,19 +2167,19 @@ const BancaSegundoPiso = () => {
                 <div className="grid grid-cols-3 gap-4">
                   <div className="text-center p-4 bg-blue-50 rounded-lg">
                     <div className="text-2xl font-bold text-blue-600">
-                      {selectedPlataformaInfo.cuentas.length}
+                      {cuentasInfo.length}
                     </div>
                     <div className="text-sm text-blue-600">Total de Cuentas</div>
                   </div>
                   <div className="text-center p-4 bg-green-50 rounded-lg">
                     <div className="text-2xl font-bold text-green-600">
-                      {selectedPlataformaInfo.cuentas.filter(c => c.estatus === 'Activa').length}
+                      {cuentasInfo.filter((c) => c.estatus === 'Activa').length}
                     </div>
                     <div className="text-sm text-green-600">Cuentas Activas</div>
                   </div>
                   <div className="text-center p-4 bg-red-50 rounded-lg">
                     <div className="text-2xl font-bold text-red-600">
-                      {selectedPlataformaInfo.cuentas.filter(c => c.estatus === 'Suspendida').length}
+                      {cuentasInfo.filter((c) => c.estatus !== 'Activa').length}
                     </div>
                     <div className="text-sm text-red-600">Cuentas Inactivas</div>
                   </div>
@@ -1812,7 +2187,7 @@ const BancaSegundoPiso = () => {
               </div>
 
               {/* Cuentas Asociadas */}
-              {selectedPlataformaInfo.cuentas.length > 0 && (
+              {cuentasInfo.length > 0 && (
                 <div className="mt-6">
                   <div className="flex items-center gap-2 mb-4">
                     <Hash className="h-5 w-5 text-purple-600" />
@@ -1829,7 +2204,7 @@ const BancaSegundoPiso = () => {
                         </tr>
                       </thead>
                       <tbody>
-                        {selectedPlataformaInfo.cuentas.map((cuenta) => (
+                        {cuentasInfo.map((cuenta) => (
                           <tr key={cuenta.id} className="border-b border-gray-100">
                             <td className="py-2 px-3 font-mono text-xs">{cuenta.numeroCuenta}</td>
                             <td className="py-2 px-3">{cuenta.cliente}</td>
@@ -1924,7 +2299,7 @@ const BancaSegundoPiso = () => {
               </button>
               <button
                 onClick={handleCreate}
-                disabled={!formData.nombrePlataforma || !formData.descripcion}
+                disabled={!formData.nombrePlataforma || !formData.descripcion || crearPlataforma.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
               >
                 Registrar Plataforma
@@ -1991,7 +2366,7 @@ const BancaSegundoPiso = () => {
               </button>
               <button
                 onClick={handleUpdate}
-                disabled={!formData.nombrePlataforma || !formData.descripcion}
+                disabled={!formData.nombrePlataforma || !formData.descripcion || actualizarPlataforma.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
               >
                 Actualizar Plataforma
@@ -2120,7 +2495,7 @@ const BancaSegundoPiso = () => {
               </button>
               <button
                 onClick={handleCreateCuenta}
-                disabled={!cuentaFormData.numeroCuenta || !cuentaFormData.clabe || !cuentaFormData.cliente}
+                disabled={!cuentaFormData.numeroCuenta || !cuentaFormData.clabe || !cuentaFormData.cliente || crearCuenta.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
               >
                 Agregar Cuenta
@@ -2249,7 +2624,7 @@ const BancaSegundoPiso = () => {
               </button>
               <button
                 onClick={handleUpdateCuenta}
-                disabled={!cuentaFormData.numeroCuenta || !cuentaFormData.clabe || !cuentaFormData.cliente}
+                disabled={!cuentaFormData.numeroCuenta || !cuentaFormData.clabe || !cuentaFormData.cliente || actualizarCuenta.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 text-white rounded-md hover:bg-blue-700 disabled:bg-gray-300 disabled:cursor-not-allowed transition-colors"
               >
                 Actualizar Cuenta
@@ -2375,7 +2750,8 @@ const BancaSegundoPiso = () => {
               </button>
               <button
                 onClick={confirmDeleteCuenta}
-                className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700"
+                disabled={eliminarCuenta.isPending}
+                className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Eliminar Cuenta
               </button>
@@ -2534,7 +2910,8 @@ const BancaSegundoPiso = () => {
               </button>
               <button
                 onClick={confirmCreateFolder}
-                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+                disabled={crearCarpeta.isPending}
+                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Crear Carpeta
               </button>
@@ -2563,13 +2940,44 @@ const BancaSegundoPiso = () => {
               </button>
             </div>
             
-            <button className="mb-4 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 flex items-center gap-2">
-              <Plus className="h-4 w-4" />
-              Agregar Nuevo Usuario
-            </button>
+            <span
+              className="inline-block"
+              title="Próximamente: el alta de usuarios se realiza en Panel de Control"
+            >
+              <button
+                type="button"
+                disabled
+                title="Próximamente: el alta de usuarios se realiza en Panel de Control"
+                className="mb-2 px-4 py-2 bg-blue-600 text-white rounded flex items-center gap-2 opacity-50 cursor-not-allowed"
+              >
+                <Plus className="h-4 w-4" />
+                Agregar Nuevo Usuario
+              </button>
+            </span>
+            <p className="mb-4 text-xs text-gray-500">
+              El alta de usuarios se realiza en Panel de Control.
+            </p>
             
+            {errorDirectorio && (
+              <BloqueError
+                mensaje="No se pudo cargar el directorio de usuarios."
+                onReintentar={recargarDirectorio}
+                reintentando={false}
+              />
+            )}
+
+            {cargandoDirectorio && (
+              <div className="flex items-center gap-2 text-sm text-gray-500 py-2">
+                <Loader2 className="h-4 w-4 animate-spin" /> Cargando usuarios…
+              </div>
+            )}
+
+            {!cargandoDirectorio && usuarios.length === 0 && (
+              <p className="text-sm text-gray-500">No hay usuarios en el directorio.</p>
+            )}
+
             <div className="space-y-4">
-              {users.map(user => (
+              {usuarios.map(user => (
                 <div key={user.id} className="border border-gray-200 rounded-lg p-4">
                   <div className="flex items-start justify-between mb-3">
                     <div className="flex items-center gap-3">
@@ -2579,7 +2987,7 @@ const BancaSegundoPiso = () => {
                       <div>
                         <p className="font-medium text-gray-800">{user.name}</p>
                         <p className="text-sm text-gray-600">{user.email}</p>
-                        <p className="text-xs text-gray-500">{user.role} - Ultimo acceso: {user.lastAccess}</p>
+                        <p className="text-xs text-gray-500">{user.rol || 'Sin rol'}</p>
                       </div>
                     </div>
                   </div>
@@ -2588,8 +2996,8 @@ const BancaSegundoPiso = () => {
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        defaultChecked={user.permissions.canView}
-                        onChange={(e) => updatePermission(user.id, 'canView', e.target.checked)}
+                        checked={permisosDeUsuario(user.id).ver}
+                        onChange={(e) => updatePermission(user.id, 'ver', e.target.checked)}
                         className="w-4 h-4 text-blue-600 rounded"
                       />
                       <span className="text-sm text-gray-700">Ver</span>
@@ -2597,8 +3005,8 @@ const BancaSegundoPiso = () => {
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        defaultChecked={user.permissions.canEdit}
-                        onChange={(e) => updatePermission(user.id, 'canEdit', e.target.checked)}
+                        checked={permisosDeUsuario(user.id).modificar}
+                        onChange={(e) => updatePermission(user.id, 'modificar', e.target.checked)}
                         className="w-4 h-4 text-green-600 rounded"
                       />
                       <span className="text-sm text-gray-700">Modificar</span>
@@ -2606,8 +3014,8 @@ const BancaSegundoPiso = () => {
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        defaultChecked={user.permissions.canDelete}
-                        onChange={(e) => updatePermission(user.id, 'canDelete', e.target.checked)}
+                        checked={permisosDeUsuario(user.id).eliminar}
+                        onChange={(e) => updatePermission(user.id, 'eliminar', e.target.checked)}
                         className="w-4 h-4 text-red-600 rounded"
                       />
                       <span className="text-sm text-gray-700">Eliminar</span>
@@ -2615,8 +3023,8 @@ const BancaSegundoPiso = () => {
                     <label className="flex items-center gap-2 cursor-pointer">
                       <input
                         type="checkbox"
-                        defaultChecked={user.permissions.canPrint}
-                        onChange={(e) => updatePermission(user.id, 'canPrint', e.target.checked)}
+                        checked={permisosDeUsuario(user.id).imprimir}
+                        onChange={(e) => updatePermission(user.id, 'imprimir', e.target.checked)}
                         className="w-4 h-4 text-purple-600 rounded"
                       />
                       <span className="text-sm text-gray-700">Imprimir</span>
@@ -2626,7 +3034,7 @@ const BancaSegundoPiso = () => {
               ))}
             </div>
             
-            <p className="text-sm text-gray-600 mt-4">{users.length} usuarios configurados</p>
+            <p className="text-sm text-gray-600 mt-4">{usuarios.length} usuarios configurados</p>
             
             <div className="flex gap-3 mt-6">
               <button
@@ -2637,7 +3045,8 @@ const BancaSegundoPiso = () => {
               </button>
               <button
                 onClick={savePermissionChanges}
-                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700"
+                disabled={compartirCarpeta.isPending || actualizarComparticion.isPending || revocarComparticion.isPending}
+                className="flex-1 px-4 py-2 bg-blue-600 text-white rounded hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
               >
                 Guardar Cambios
               </button>
@@ -2645,29 +3054,299 @@ const BancaSegundoPiso = () => {
           </div>
         </div>
       )}
+
+      {/* Modal de Detalle de Carpeta */}
+      {detailFolder && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg w-full max-w-3xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">
+              <div className="flex items-center gap-3">
+                <FolderOpen className="h-6 w-6 text-blue-600" />
+                <div>
+                  <h3 className="text-lg font-semibold text-gray-900">{detailFolder.nombre}</h3>
+                  <p className="text-sm text-gray-500">
+                    {cargandoDetalle ? 'Cargando archivos…' : `${detailFiles.length} archivo(s) · ${detailFolder.tamanoLegible || '—'}`}
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => {
+                  setDetailFolder(null);
+                  setDetailFiles([]);
+                }}
+                className="text-gray-400 hover:text-gray-600"
+                title="Cerrar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex justify-end px-6 pt-4">
+              <button
+                type="button"
+                onClick={() => handleUploadClick(detailFolder.id)}
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm transition-colors"
+              >
+                <Upload className="h-4 w-4" />
+                Subir archivo
+              </button>
+            </div>
+
+            <div className="p-6">
+              {cargandoDetalle ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-gray-500">
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                  <span className="text-sm">Cargando archivos…</span>
+                </div>
+              ) : detailFiles.length === 0 ? (
+                <p className="py-8 text-center text-sm text-gray-500">Esta carpeta no tiene archivos</p>
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-gray-200">
+                  <table className="w-full">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Archivo</th>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Tamaño</th>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Fecha</th>
+                        <th className="text-center py-2 px-3 text-xs font-medium text-gray-900">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {detailFiles.map((archivo) => (
+                        <tr key={archivo.id} className="hover:bg-gray-50">
+                          <td className="py-2 px-3">
+                            <div className="flex items-center gap-2">
+                              <FileText className="h-4 w-4 text-blue-500 flex-shrink-0" />
+                              <span className="text-sm text-gray-900 break-all">{archivo.nombre}</span>
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-sm text-gray-600">{formatearTamanoArchivo(archivo)}</td>
+                          <td className="py-2 px-3 text-sm text-gray-600">
+                            {archivo.fechaModificacion || archivo.modified || '—'}
+                          </td>
+                          <td className="py-2 px-3">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                type="button"
+                                onClick={() => descargarArchivoDetalle(archivo)}
+                                className="p-1 text-blue-600 hover:text-blue-800"
+                                title="Descargar"
+                              >
+                                <Download className="h-4 w-4" />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => {
+                                  if (window.confirm(`¿Eliminar el archivo "${archivo.nombre}"? Esta acción no se puede deshacer.`)) {
+                                    eliminarArchivoDetalle(archivo);
+                                  }
+                                }}
+                                className="p-1 text-red-600 hover:text-red-800"
+                                title="Eliminar archivo"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Progreso de Documentos */}
+      {showProgressModal && selectedFolderForProgress && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-lg mx-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-4">
+              <div className="flex items-center gap-2">
+                <TrendingUp className="h-5 w-5 text-purple-600" />
+                <div>
+                  <h3 className="text-lg font-semibold text-gray-900">Progreso de documentos</h3>
+                  <p className="text-sm text-gray-600">{selectedFolderForProgress.nombre}</p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={closeProgressModal}
+                className="text-gray-400 hover:text-gray-600"
+                title="Cerrar"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-3 gap-3 mb-4">
+              <div className="rounded-lg bg-blue-50 p-3 text-center">
+                <p className="text-xl font-bold text-blue-600">{progresoDocumentos.total}</p>
+                <p className="text-xs text-blue-700">Documentos</p>
+              </div>
+              <div className="rounded-lg bg-green-50 p-3 text-center">
+                <p className="text-xl font-bold text-green-600">{progresoDocumentos.conArchivo}</p>
+                <p className="text-xs text-green-700">Con archivo</p>
+              </div>
+              <div className="rounded-lg bg-orange-50 p-3 text-center">
+                <p className="text-xl font-bold text-orange-600">{progresoDocumentos.pendientes}</p>
+                <p className="text-xs text-orange-700">Pendientes</p>
+              </div>
+            </div>
+
+            <div className="mb-1 flex items-center justify-between text-xs text-gray-600">
+              <span>Avance de la carpeta</span>
+              <span className="font-medium text-gray-900">{progresoDocumentos.porcentaje}%</span>
+            </div>
+            <div className="h-2 w-full overflow-hidden rounded-full bg-gray-200">
+              <div
+                className="h-full rounded-full bg-blue-600 transition-all"
+                style={{ width: `${progresoDocumentos.porcentaje}%` }}
+              />
+            </div>
+
+            <div className="mt-4">
+              {cargandoProgreso ? (
+                <div className="flex items-center justify-center gap-2 py-6 text-gray-500">
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                  <span className="text-sm">Cargando archivos…</span>
+                </div>
+              ) : progresoDocumentos.infoDisponible ? (
+                progresoDocumentos.total === 0 ? (
+                  <p className="py-4 text-center text-sm text-gray-500">Esta carpeta no tiene archivos registrados todavía.</p>
+                ) : (
+                  <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+                    {(archivosProgreso || []).map((archivo) => (
+                      <li key={archivo.id} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <div className="flex items-center gap-2 min-w-0">
+                          <FileText className="h-4 w-4 text-blue-500 flex-shrink-0" />
+                          <span className="text-sm text-gray-900 truncate">{archivo.nombre}</span>
+                        </div>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-green-100 text-green-800">
+                          Subido
+                        </span>
+                      </li>
+                    ))}
+                    {Array.from({ length: progresoDocumentos.pendientes }).map((_, indice) => (
+                      <li key={`pendiente-${indice}`} className="flex items-center justify-between gap-3 px-3 py-2">
+                        <span className="text-sm text-gray-500">Documento pendiente {indice + 1}</span>
+                        <span className="inline-flex items-center px-2 py-0.5 rounded-full text-xs font-medium bg-gray-100 text-gray-700">
+                          Pendiente
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )
+              ) : (
+                <p className="rounded-lg bg-gray-50 px-3 py-3 text-sm text-gray-600">
+                  El progreso se calcula con los archivos de la carpeta: {progresoDocumentos.conArchivo} de{' '}
+                  {progresoDocumentos.total} documentos tienen archivo.
+                </p>
+              )}
+            </div>
+
+            <div className="mt-6 flex justify-end gap-3">
+              <button
+                type="button"
+                onClick={closeProgressModal}
+                className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50"
+              >
+                Cerrar
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const carpeta = selectedFolderForProgress;
+                  closeProgressModal();
+                  if (carpeta) openFolder(carpeta);
+                }}
+                className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700"
+              >
+                Ver archivos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Modal de Subida de Archivos */}
+      <UploadFileModal
+        isOpen={showUploadModal}
+        onClose={closeUploadModal}
+        carpetas={carpetas}
+        defaultFolderId={uploadFolderId}
+        onUpload={handleProcessUploadedFiles}
+      />
     </div>
   );
 };
 
+// Estados de carga y error reutilizados por las pestañas del módulo.
+const BloqueCargando = ({ texto = 'Cargando…' }) => (
+  <div className="flex items-center justify-center py-12 text-gray-500 gap-2">
+    <Loader2 className="h-5 w-5 animate-spin" />
+    <span className="text-sm">{texto}</span>
+  </div>
+);
+
+const BloqueError = ({ mensaje, onReintentar, reintentando = false }) => (
+  <div className="flex items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+    <AlertCircle className="h-4 w-4 flex-shrink-0" />
+    <span className="flex-1">{mensaje}</span>
+    {onReintentar && (
+      <button
+        type="button"
+        onClick={onReintentar}
+        disabled={reintentando}
+        className="underline font-medium disabled:opacity-50"
+      >
+        Reintentar
+      </button>
+    )}
+  </div>
+);
+
+// Formatos aceptados en la subida de archivos.
+const FORMATOS_ARCHIVO_PERMITIDOS = '.pdf,.docx,.xlsx,.jpg,.jpeg,.png';
+
 // Componente Modal de Subir Archivo
-const UploadFileModal = ({ isOpen, onClose, onUpload }) => {
+const UploadFileModal = ({ isOpen, onClose, onUpload, carpetas = [], defaultFolderId = '' }) => {
   const fileInputRef = useRef(null);
   const [selectedFiles, setSelectedFiles] = useState([]);
+  const [carpetaDestino, setCarpetaDestino] = useState('');
+  const [subiendo, setSubiendo] = useState(false);
+
+  // Al abrir el modal se reinicia la lista y se preselecciona la carpeta destino.
+  useEffect(() => {
+    if (!isOpen) return;
+    setSelectedFiles([]);
+    setCarpetaDestino(defaultFolderId ? String(defaultFolderId) : '');
+  }, [isOpen, defaultFolderId]);
 
   const handleFileSelect = (e) => {
-    const files = Array.from(e.target.files);
+    const files = Array.from(e.target.files || []);
     setSelectedFiles(prev => [...prev, ...files]);
+    e.target.value = '';
   };
 
   const handleRemoveFile = (index) => {
     setSelectedFiles(prev => prev.filter((_, i) => i !== index));
   };
 
-  const handleProcessFiles = () => {
-    if (selectedFiles.length > 0) {
-      onUpload(selectedFiles);
-      setSelectedFiles([]);
-      onClose();
+  const handleProcessFiles = async () => {
+    if (selectedFiles.length === 0 || subiendo) return;
+    setSubiendo(true);
+    try {
+      const completo = await onUpload(selectedFiles, carpetaDestino);
+      if (completo !== false) {
+        setSelectedFiles([]);
+        onClose();
+      }
+    } finally {
+      setSubiendo(false);
     }
   };
 
@@ -2687,6 +3366,26 @@ const UploadFileModal = ({ isOpen, onClose, onUpload }) => {
           <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
             <X className="h-5 w-5 text-gray-600" />
           </button>
+        </div>
+
+        <div className="border-b border-gray-100 px-6 py-4">
+          <label htmlFor="carpeta-destino-subida" className="block text-sm font-medium text-gray-700 mb-1">
+            Carpeta destino
+          </label>
+          <select
+            id="carpeta-destino-subida"
+            value={carpetaDestino}
+            onChange={(e) => setCarpetaDestino(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">Sin carpeta (raíz)</option>
+            {carpetas.map((carpeta) => (
+              <option key={carpeta.id} value={carpeta.id}>
+                {carpeta.nombre}
+              </option>
+            ))}
+          </select>
+          <p className="mt-1 text-xs text-gray-500">Formatos permitidos: PDF, DOCX, XLSX, JPG y PNG.</p>
         </div>
 
         <div className="flex-1 p-6 overflow-auto">
@@ -2736,10 +3435,10 @@ const UploadFileModal = ({ isOpen, onClose, onUpload }) => {
             </button>
             <button
               onClick={handleProcessFiles}
-              disabled={selectedFiles.length === 0}
+              disabled={selectedFiles.length === 0 || subiendo}
               className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
             >
-              Procesar Archivos
+              {subiendo ? 'Subiendo…' : 'Procesar Archivos'}
             </button>
           </div>
         </div>
@@ -2748,6 +3447,7 @@ const UploadFileModal = ({ isOpen, onClose, onUpload }) => {
           ref={fileInputRef}
           type="file"
           multiple
+          accept={FORMATOS_ARCHIVO_PERMITIDOS}
           onChange={handleFileSelect}
           className="hidden"
         />

@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
@@ -41,8 +41,66 @@ import {
   SortAsc,
   Grid3X3,
   List,
-  Settings
+  Loader2,
+  AlertCircle,
+  RefreshCw,
+  Upload,
+  CloudUpload,
+  ChevronDown
 } from 'lucide-react';
+import toast from 'react-hot-toast';
+import {
+  useBancosPrimerPiso,
+  useCuentasBancarias,
+  useCarpetas,
+  useComparticionesEnviadas,
+  useDirectorio,
+} from '../../hooks/queries';
+import {
+  adaptBancoPrimerPiso,
+  adaptArchivo,
+  adaptCarpeta,
+  adaptCuentaBancaria,
+  toApiBancoPrimerPiso,
+  toApiCuentaBancaria,
+} from '../../apis/adapters';
+import { bancaPrimerPisoService, cuentasBancariasService } from '../../apis/services/catalogos';
+import { archivosService, carpetasService, guardarBlob } from '../../apis/services/archivos';
+import { comparticionesService } from '../../apis/services/comparticiones';
+import useApiMutation from '../../hooks/useApiMutation';
+import { queryKeys } from '../../query/queryClient';
+import { useSession } from '../../context/SessionContext';
+import { normalizarTexto } from '../../utils/format';
+
+// Estados iniciales de los formularios (solo campos que acepta la API).
+const BANCA_FORM_VACIO = {
+  nombreBanco: "",
+  descripcion: "",
+  activo: true,
+  codigo: "",
+  fechaRegistro: "",
+};
+
+const CUENTA_FORM_VACIO = {
+  numeroCuenta: "",
+  clabe: "",
+  sucursal: "",
+  cliente: "",
+  telefono: "",
+  correo: "",
+  direccion: "",
+  accionistas: "",
+  firmante: "",
+  estatus: "Activa",
+};
+
+/** Opciones del menú "Ordenar" de la vista de carpetas. */
+const OPCIONES_ORDEN = [
+  { valor: 'nombre-asc', etiqueta: 'Nombre (A-Z)' },
+  { valor: 'nombre-desc', etiqueta: 'Nombre (Z-A)' },
+  { valor: 'documentos', etiqueta: 'Más documentos' },
+  { valor: 'recientes', etiqueta: 'Registro más reciente' },
+];
 
 const BancaPrimerPiso = () => {
   const navigate = useNavigate();
@@ -50,10 +108,10 @@ const BancaPrimerPiso = () => {
   // Estados para las nuevas funcionalidades
   const [activeView, setActiveView] = useState("carpetas"); // "carpetas" o "bancos"
   const [searchTerm, setSearchTerm] = useState("");
-  const [selectedBanco, setSelectedBanco] = useState(null);
+  const [selectedBancoId, setSelectedBancoId] = useState(null);
   const [showCuentasView, setShowCuentasView] = useState(false);
 
-  // Mapeo de iconos para cada banco
+  // Mapeo de iconos para cada banco (catálogo visual)
   const bankIcons = {
     'BBVA': '/assets/logos/bbva.png',
     'SANTANDER': '/assets/logos/santander.png',
@@ -62,237 +120,151 @@ const BancaPrimerPiso = () => {
     'HSBC': '/assets/logos/hsbc.png'
   };
 
-  const [bancos, setBancos] = useState([
-    {
-      id: 1,
-      nombreBanco: "BBVA",
-      descripcion: "Banco Bilbao Vizcaya Argentaria México",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      codigo: "FT001",
-      direccion: "Av. Universidad 1200, Col. Xoco, Ciudad de México",
-      telefono: "+52 55 5621 3344",
-      email: "contacto@bbva.mx",
-      sitioWeb: "www.bbva.mx",
-      representanteLegal: "Carlos Rodríguez Mendoza",
-      rfc: "BBV970519DU8",
-      cuentas: [
-        {
-          id: 1,
-          numeroCuenta: "0123456789012345",
-          clabe: "012345678901234567",
-          sucursal: "Centro Histórico",
-          cliente: "Grupo Summa S.A. de C.V.",
-          telefono: "+52 55 1234 5678",
-          correo: "tesoreria@gruposumma.com",
-          direccion: "Av. Paseo de la Reforma 250, Juárez, CDMX",
-          accionistas: "María González López, Juan Pérez Martínez",
-          firmante: "María González López",
-          estatus: "Activa"
-        },
-        {
-          id: 2,
-          numeroCuenta: "0123456789012346",
-          clabe: "012345678901234568",
-          sucursal: "Polanco",
-          cliente: "Summa Financiera S.A.",
-          telefono: "+52 55 8765 4321",
-          correo: "operaciones@summafinanciera.com",
-          direccion: "Av. Presidente Masaryk 111, Polanco, CDMX",
-          accionistas: "Carlos Rodríguez Sánchez, Ana López García",
-          firmante: "Carlos Rodríguez Sánchez",
-          estatus: "Activa"
-        }
-      ]
-    },
-    {
-      id: 2,
-      nombreBanco: "SANTANDER",
-      descripcion: "Banco Santander México S.A.",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      codigo: "FT002",
-      direccion: "Av. Vasco de Quiroga 3900, Santa Fe, Ciudad de México",
-      telefono: "+52 55 5269 6000",
-      email: "atencion@santander.com.mx",
-      sitioWeb: "www.santander.com.mx",
-      representanteLegal: "Ana Patricia Jiménez",
-      rfc: "SAN850315KL2",
-      cuentas: [
-        {
-          id: 3,
-          numeroCuenta: "6543210987654321",
-          clabe: "014321098765432109",
-          sucursal: "Santa Fe",
-          cliente: "Summa Capital S.A. de C.V.",
-          telefono: "+52 55 2345 6789",
-          correo: "capital@summacapital.com",
-          direccion: "Av. Santa Fe 495, Santa Fe, CDMX",
-          accionistas: "Laura Jiménez Torres, Roberto Martínez Cruz",
-          firmante: "Laura Jiménez Torres",
-          estatus: "Activa"
-        }
-      ]
-    },
-    {
-      id: 3,
-      nombreBanco: "BANAMEX",
-      descripcion: "Banco Nacional de México S.A.",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      codigo: "FT003",
-      direccion: "Av. Isabel la Católica 44, Centro Histórico, Ciudad de México",
-      telefono: "+52 55 1226 2663",
-      email: "contacto@banamex.com",
-      sitioWeb: "www.banamex.com",
-      representanteLegal: "Miguel Ángel Herrera",
-      rfc: "BNM921201QW5",
-      cuentas: [
-        {
-          id: 4,
-          numeroCuenta: "9876543210123456",
-          clabe: "002876543210123456",
-          sucursal: "Roma Norte",
-          cliente: "Summa Inversiones S.A.",
-          telefono: "+52 55 3456 7890",
-          correo: "inversiones@summainversiones.com",
-          direccion: "Av. Álvaro Obregón 185, Roma Norte, CDMX",
-          accionistas: "Miguel Ángel Vargas, Patricia Fernández López",
-          firmante: "Miguel Ángel Vargas",
-          estatus: "Suspendida"
-        },
-        {
-          id: 5,
-          numeroCuenta: "9876543210123457",
-          clabe: "002876543210123457",
-          sucursal: "Condesa",
-          cliente: "Summa Holdings S.A. de C.V.",
-          telefono: "+52 55 4567 8901",
-          correo: "holdings@summaholdings.com",
-          direccion: "Av. Nuevo León 150, Condesa, CDMX",
-          accionistas: "Isabel Ramírez Flores, Fernando García Ruiz",
-          firmante: "Isabel Ramírez Flores",
-          estatus: "Activa"
-        }
-      ]
-    },
-    {
-      id: 4,
-      nombreBanco: "BANORTE",
-      descripcion: "Banco Mercantil del Norte S.A.",
-      activo: true,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      codigo: "FT004",
-      direccion: "Av. Revolución 3000, San Ángel, Ciudad de México",
-      telefono: "+52 81 8319 5000",
-      email: "atencion@banorte.com",
-      sitioWeb: "www.banorte.com",
-      representanteLegal: "Diego Herrera Campos",
-      rfc: "BMN880425RT7",
-      cuentas: [
-        {
-          id: 6,
-          numeroCuenta: "1357924680135792",
-          clabe: "072135792468013579",
-          sucursal: "Insurgentes Sur",
-          cliente: "Summa Corporativo S.A.",
-          telefono: "+52 55 5678 9012",
-          correo: "corporativo@summacorp.com",
-          direccion: "Av. Insurgentes Sur 1605, San José Insurgentes, CDMX",
-          accionistas: "Diego Herrera Campos, Sofía Mendoza Ruiz",
-          firmante: "Diego Herrera Campos",
-          estatus: "Activa"
-        }
-      ]
-    },
-    {
-      id: 5,
-      nombreBanco: "HSBC",
-      descripcion: "HSBC México S.A.",
-      activo: false,
-      fechaCreacion: "24/07/2025, 12:02:46",
-      codigo: "FT005",
-      direccion: "Av. Paseo de la Reforma 347, Cuauhtémoc, Ciudad de México",
-      telefono: "+52 55 5721 2222",
-      email: "contacto@hsbc.com.mx",
-      sitioWeb: "www.hsbc.com.mx",
-      representanteLegal: "Ana Patricia Moreno",
-      rfc: "HSB750618YU3",
-      cuentas: [
-        {
-          id: 7,
-          numeroCuenta: "2468013579246801",
-          clabe: "021468013579246801",
-          sucursal: "Interlomas",
-          cliente: "Summa Servicios S.A. de C.V.",
-          telefono: "+52 55 6789 0123",
-          correo: "servicios@summaservicios.com",
-          direccion: "Blvd. Interlomas 5, Interlomas, Huixquilucan, Edo. Méx.",
-          accionistas: "Ana Patricia Moreno, Jorge Luis Castillo",
-          firmante: "Ana Patricia Moreno",
-          estatus: "Inactiva"
-        }
-      ]
-    }
-  ]);
+  // Bancos de primer piso (GET /api/BancoPrimerPiso) y sus cuentas (GET /api/CuentaBancaria).
+  const {
+    data: bancosDto = [],
+    isLoading,
+    isError,
+    error,
+    refetch,
+    isFetching,
+  } = useBancosPrimerPiso();
+  const {
+    data: cuentasDto = [],
+    isLoading: isLoadingCuentas,
+    isError: isErrorCuentas,
+    error: errorCuentas,
+    refetch: refetchCuentas,
+  } = useCuentasBancarias();
 
-  // Mock data for folders - Adaptado para Banca Primer Piso
-  const [carpetas, setCarpetas] = useState([
-    {
-      id: 1,
-      nombre: "Contratos Bancarios",
-      descripcion: "Contratos y convenios con bancos tradicionales",
-      documentos: 52,
-      fechaActualizacion: "15/01/2025",
-      color: "blue",
-      borderColor: "border-blue-500"
-    },
-    {
-      id: 2,
-      nombre: "Estados de Cuenta",
-      descripcion: "Estados de cuenta mensuales de cuentas corporativas",
-      documentos: 156,
-      fechaActualizacion: "10/01/2025",
-      color: "green",
-      borderColor: "border-green-500"
-    },
-    {
-      id: 3,
-      nombre: "Líneas de Crédito",
-      descripcion: "Documentación de líneas de crédito autorizadas",
-      documentos: 28,
-      fechaActualizacion: "08/01/2025",
-      color: "purple",
-      borderColor: "border-purple-500"
-    },
-    {
-      id: 4,
-      nombre: "Garantías Bancarias",
-      descripcion: "Cartas de crédito y garantías bancarias",
-      documentos: 34,
-      fechaActualizacion: "05/01/2025",
-      color: "orange",
-      borderColor: "border-orange-500"
-    },
-    {
-      id: 5,
-      nombre: "Operaciones Internacionales",
-      descripcion: "Documentos de comercio exterior y divisas",
-      documentos: 19,
-      fechaActualizacion: "03/01/2025",
-      color: "red",
-      borderColor: "border-red-500"
-    },
-    {
-      id: 6,
-      nombre: "Reportes Regulatorios",
-      descripcion: "Reportes a CNBV y otras autoridades financieras",
-      documentos: 41,
-      fechaActualizacion: "01/01/2025",
-      color: "gray",
-      borderColor: "border-gray-500"
-    }
-  ]);
+  const cuentas = useMemo(
+    () => (Array.isArray(cuentasDto) ? cuentasDto : []).map((dto) => adaptCuentaBancaria(dto)),
+    [cuentasDto]
+  );
+
+  // Cada banco recibe las cuentas cuyo bancoId coincide (filtro en memoria).
+  const bancos = useMemo(() => {
+    const lista = Array.isArray(bancosDto) ? bancosDto : [];
+    return lista.map((dto, indice) => {
+      const banco = adaptBancoPrimerPiso(dto, indice);
+      return {
+        ...banco,
+        cuentas: cuentas.filter((cuenta) => Number(cuenta.bancoId) === Number(banco.id)),
+      };
+    });
+  }, [bancosDto, cuentas]);
+
+  // El banco seleccionado se deriva de la lista para reflejar la caché de React Query.
+  const selectedBanco = useMemo(
+    () => bancos.find((banco) => banco.id === selectedBancoId) || null,
+    [bancos, selectedBancoId]
+  );
+
+  // Mutaciones: invalidan las claves afectadas para releer de la API.
+  const crearBanco = useApiMutation((payload) => bancaPrimerPisoService.crear(payload), {
+    invalidate: [queryKeys.bancaPrimerPiso],
+  });
+  const actualizarBanco = useApiMutation(
+    ({ id, payload }) => bancaPrimerPisoService.actualizar(id, payload),
+    { invalidate: [queryKeys.bancaPrimerPiso] }
+  );
+  const eliminarBanco = useApiMutation((id) => bancaPrimerPisoService.eliminar(id), {
+    invalidate: [queryKeys.bancaPrimerPiso, queryKeys.cuentasBancarias],
+  });
+  const crearCuenta = useApiMutation((payload) => cuentasBancariasService.crear(payload), {
+    invalidate: [queryKeys.cuentasBancarias],
+  });
+  const actualizarCuenta = useApiMutation(
+    ({ id, payload }) => cuentasBancariasService.actualizar(id, payload),
+    { invalidate: [queryKeys.cuentasBancarias] }
+  );
+  const eliminarCuenta = useApiMutation((id) => cuentasBancariasService.eliminar(id), {
+    invalidate: [queryKeys.cuentasBancarias],
+  });
+
+  // Mutaciones de carpetas y archivos del módulo (mismas rutas que Mis Archivos).
+  const crearCarpeta = useApiMutation((payload) => carpetasService.crear(payload), {
+    invalidate: [['carpetas']],
+  });
+  const renombrarCarpeta = useApiMutation(
+    ({ id, nombre }) => carpetasService.renombrar(id, nombre),
+    { invalidate: [['carpetas']] }
+  );
+  const moverCarpeta = useApiMutation(
+    ({ id, nombre, carpetaPadreId }) => carpetasService.mover(id, nombre, carpetaPadreId),
+    { invalidate: [['carpetas']] }
+  );
+  const eliminarCarpeta = useApiMutation((id) => carpetasService.eliminar(id), {
+    invalidate: [['carpetas']],
+  });
+  const subirArchivo = useApiMutation(
+    ({ archivo, carpetaId, onProgress }) =>
+      archivosService.subir(archivo, {
+        carpetaId,
+        moduloOrigen: 'banca_primer_piso',
+        onProgress,
+      }),
+    { invalidate: [['carpetas'], ['archivos']] }
+  );
+  const eliminarArchivo = useApiMutation((id) => archivosService.eliminar(id), {
+    invalidate: [['carpetas'], ['archivos']],
+  });
+  const compartirCarpeta = useApiMutation((payload) => comparticionesService.crear(payload), {
+    invalidate: [queryKeys.enviadas, queryKeys.recibidas],
+  });
+  const revocarComparticion = useApiMutation((id) => comparticionesService.revocar(id), {
+    invalidate: [queryKeys.enviadas, queryKeys.recibidas],
+  });
+
+  // Carpetas reales del módulo (moduloOrigen = banca_primer_piso).
+  const carpetasQuery = useCarpetas({ moduloOrigen: 'banca_primer_piso' });
+  const enviadasQuery = useComparticionesEnviadas();
+  const directorioQuery = useDirectorio();
+  const { usuario: usuarioSesion } = useSession();
+  const usuariosDirectorio = useMemo(
+    () =>
+      (Array.isArray(directorioQuery.data) ? directorioQuery.data : [])
+        .map((dto) => ({ id: dto.idUsuario, nombre: dto.nombreCompleto, email: dto.correoElectronico }))
+        .filter((usuario) => usuario.id !== usuarioSesion?.idUsuario),
+    [directorioQuery.data, usuarioSesion?.idUsuario]
+  );
+
+  const COLORES_CARPETA = [
+    { color: 'blue', borderColor: 'border-blue-500' },
+    { color: 'green', borderColor: 'border-green-500' },
+    { color: 'purple', borderColor: 'border-purple-500' },
+    { color: 'orange', borderColor: 'border-orange-500' },
+    { color: 'red', borderColor: 'border-red-500' },
+    { color: 'gray', borderColor: 'border-gray-500' },
+  ];
+
+  const carpetas = useMemo(
+    () =>
+      (carpetasQuery.data || []).map((dto, indice) => {
+        const carpeta = adaptCarpeta(dto, indice);
+        return {
+          ...carpeta,
+          ...(COLORES_CARPETA[indice % COLORES_CARPETA.length]),
+          fechaActualizacion: carpeta.fechaActualizacion,
+        };
+      }),
+    [carpetasQuery.data]
+  );
+
+  const totalArchivosModulo = useMemo(
+    () => carpetas.reduce((total, c) => total + (c.totalArchivos || 0), 0),
+    [carpetas]
+  );
+  const totalAlmacenamiento = useMemo(
+    () => carpetas.reduce((total, c) => total + (c.tamano || 0), 0),
+    [carpetas]
+  );
+  const totalCompartidos = useMemo(() => {
+    const ids = new Set(carpetas.map((c) => c.id));
+    return (enviadasQuery.data || []).filter(
+      (c) => c.tipoRecurso === 'carpeta' && ids.has(c.recursoId)
+    ).length;
+  }, [carpetas, enviadasQuery.data]);
 
   const [isCreateDialogOpen, setIsCreateDialogOpen] = useState(false);
   const [isEditDialogOpen, setIsEditDialogOpen] = useState(false);
@@ -306,52 +278,53 @@ const BancaPrimerPiso = () => {
   const [deletingCuentaId, setDeletingCuentaId] = useState(null); // ID de cuenta a eliminar
   const [editingBanco, setEditingBanco] = useState(null);
   const [editingCuenta, setEditingCuenta] = useState(null);
-  const [formData, setFormData] = useState({
-    nombreBanco: "",
-    descripcion: "",
-    activo: true,
-    codigo: "",
-    fechaRegistro: "",
-  });
-  const [cuentaFormData, setCuentaFormData] = useState({
-    numeroCuenta: "",
-    clabe: "",
-    sucursal: "",
-    cliente: "",
-    telefono: "",
-    correo: "",
-    direccion: "",
-    accionistas: "",
-    firmante: "",
-    estatus: "Activa"
-  });
+  const [formData, setFormData] = useState({ ...BANCA_FORM_VACIO });
+  const [cuentaFormData, setCuentaFormData] = useState({ ...CUENTA_FORM_VACIO });
+
+  // ── Estado de la gestión de carpetas ──────────────────────────────────────
+  const [selectedItems, setSelectedItems] = useState([]);
+  const [clipboard, setClipboard] = useState([]);
+  const [viewMode, setViewMode] = useState('grid');
+  const [orden, setOrden] = useState('nombre-asc');
+  const [menuOrdenAbierto, setMenuOrdenAbierto] = useState(false);
+  const [showCreateFolderModal, setShowCreateFolderModal] = useState(false);
+  const [newFolderName, setNewFolderName] = useState('');
+  const [showRenameModal, setShowRenameModal] = useState(false);
+  const [itemToRename, setItemToRename] = useState(null);
+  const [newItemName, setNewItemName] = useState('');
+  const [showMoveModal, setShowMoveModal] = useState(false);
+  const [moveDestination, setMoveDestination] = useState(null);
+  const [showDeleteFolderModal, setShowDeleteFolderModal] = useState(false);
+  const [showUploadModal, setShowUploadModal] = useState(false);
+  const [uploadFolderId, setUploadFolderId] = useState('');
+  const [showDetailModal, setShowDetailModal] = useState(false);
+  const [detailFolder, setDetailFolder] = useState(null);
+  const [detailFiles, setDetailFiles] = useState([]);
+  const [cargandoDetalle, setCargandoDetalle] = useState(false);
+  const [showProgressModal, setShowProgressModal] = useState(false);
+  const [progressFolder, setProgressFolder] = useState(null);
+  const [showShareModal, setShowShareModal] = useState(false);
+  const [shareFolder, setShareFolder] = useState(null);
+  const [shareUserId, setShareUserId] = useState('');
+  const [sharePermiso, setSharePermiso] = useState('leer');
+  const [comparticionesFolder, setComparticionesFolder] = useState([]);
+  const [cargandoComparticiones, setCargandoComparticiones] = useState(false);
+  const [bancoAEliminar, setBancoAEliminar] = useState(null);
 
   const handleCreate = () => {
-    // Convertir fecha si viene en formato datetime-local
-    let fechaFormato = formData.fechaRegistro;
-    if (fechaFormato) {
-      const fecha = new Date(fechaFormato);
-      fechaFormato = fecha.toLocaleDateString('es-ES') + ', ' + fecha.toLocaleTimeString('es-ES', { hour12: false });
+    if (!formData.nombreBanco.trim() || !formData.codigo?.trim()) {
+      toast.error("El nombre y el código del banco son obligatorios");
+      return;
     }
 
-    const newBanco = {
-      id: Math.max(...bancos.map((b) => b.id)) + 1,
-      nombreBanco: formData.nombreBanco,
-      descripcion: formData.descripcion,
-      activo: formData.activo,
-      fechaCreacion: fechaFormato || new Date().toLocaleDateString('es-ES') + ', ' + new Date().toLocaleTimeString('es-ES', { hour12: false }),
-      codigo: formData.codigo || `FT${String(bancos.length + 1).padStart(3, '0')}`,
-      direccion: "",
-      telefono: "",
-      email: "",
-      sitioWeb: "",
-      representanteLegal: "",
-      rfc: "",
-      cuentas: []
-    };
-    setBancos([...bancos, newBanco]);
-    setFormData({ nombreBanco: "", descripcion: "", activo: true, codigo: "", fechaRegistro: "" });
-    setIsCreateDialogOpen(false);
+    crearBanco.mutate(toApiBancoPrimerPiso(formData), {
+      onSuccess: () => {
+        toast.success("Banco creado correctamente");
+        setFormData({ ...BANCA_FORM_VACIO });
+        setIsCreateDialogOpen(false);
+      },
+      onError: (errorApi) => toast.error(errorApi?.message || "No se pudo crear el banco"),
+    });
   };
 
   const handleEdit = (banco) => {
@@ -367,42 +340,61 @@ const BancaPrimerPiso = () => {
   };
 
   const handleUpdate = () => {
-    if (editingBanco) {
-      // Convertir fecha si viene en formato datetime-local
-      let fechaFormato = formData.fechaRegistro;
-      if (fechaFormato && fechaFormato.includes('T')) {
-        const fecha = new Date(fechaFormato);
-        fechaFormato = fecha.toLocaleDateString('es-ES') + ', ' + fecha.toLocaleTimeString('es-ES', { hour12: false });
-      }
+    if (!editingBanco) return;
 
-      const updatedData = {
-        nombreBanco: formData.nombreBanco,
-        descripcion: formData.descripcion,
-        activo: formData.activo,
-        codigo: formData.codigo,
-        fechaCreacion: fechaFormato || formData.fechaRegistro,
-      };
-
-      setBancos(
-        bancos.map((banco) =>
-          banco.id === editingBanco.id ? { ...banco, ...updatedData } : banco,
-        ),
-      );
-      setEditingBanco(null);
-      setFormData({ nombreBanco: "", descripcion: "", activo: true, codigo: "", fechaRegistro: "" });
-      setIsEditDialogOpen(false);
+    if (!formData.nombreBanco.trim() || !formData.codigo?.trim()) {
+      toast.error("El nombre y el código del banco son obligatorios");
+      return;
     }
+
+    actualizarBanco.mutate(
+      { id: editingBanco.id, payload: toApiBancoPrimerPiso(formData) },
+      {
+        onSuccess: () => {
+          toast.success("Banco actualizado correctamente");
+          setEditingBanco(null);
+          setFormData({ ...BANCA_FORM_VACIO });
+          setIsEditDialogOpen(false);
+        },
+        onError: (errorApi) => toast.error(errorApi?.message || "No se pudo actualizar el banco"),
+      }
+    );
   };
 
-  const handleDelete = (id) => {
-    setBancos(bancos.filter((banco) => banco.id !== id));
+  const handleDelete = (banco) => {
+    setBancoAEliminar(banco);
+  };
+
+  const confirmDeleteBanco = () => {
+    if (!bancoAEliminar) return;
+
+    eliminarBanco.mutate(bancoAEliminar.id, {
+      onSuccess: () => {
+        toast.success("Banco desactivado correctamente");
+        setBancoAEliminar(null);
+      },
+      onError: (errorApi) => toast.error(errorApi?.message || "No se pudo desactivar el banco"),
+    });
   };
 
   const toggleActivo = (id) => {
-    setBancos(
-      bancos.map((banco) =>
-        banco.id === id ? { ...banco, activo: !banco.activo } : banco,
-      ),
+    const banco = bancos.find((b) => b.id === id);
+    if (!banco) return;
+
+    // La API rechaza el PUT sobre un registro inactivo: solo se permite desactivar.
+    if (!banco.activo) {
+      toast.error("La API no permite reactivar un banco dado de baja.");
+      return;
+    }
+
+    actualizarBanco.mutate(
+      { id, payload: toApiBancoPrimerPiso({ ...banco, activo: !banco.activo }) },
+      {
+        onSuccess: () =>
+          toast.success(banco.activo ? "Banco marcado como inactivo" : "Banco activado"),
+        onError: (errorApi) =>
+          toast.error(errorApi?.message || "No se pudo actualizar el estado del banco"),
+      }
     );
   };
 
@@ -414,6 +406,356 @@ const BancaPrimerPiso = () => {
 
   const handleNavigation = (path) => {
     navigate(path);
+  };
+
+  // ── Gestión de carpetas ───────────────────────────────────────────────────
+  const carpetasFiltradas = useMemo(() => {
+    const termino = normalizarTexto(searchTerm);
+    const lista = carpetas.filter(
+      (carpeta) =>
+        !termino ||
+        normalizarTexto(carpeta.nombre).includes(termino) ||
+        normalizarTexto(carpeta.descripcion || '').includes(termino)
+    );
+
+    const comparadores = {
+      'nombre-asc': (a, b) => a.nombre.localeCompare(b.nombre, 'es'),
+      'nombre-desc': (a, b) => b.nombre.localeCompare(a.nombre, 'es'),
+      documentos: (a, b) => (b.totalArchivos || 0) - (a.totalArchivos || 0),
+      recientes: (a, b) => Number(b.id || 0) - Number(a.id || 0),
+    };
+
+    return [...lista].sort(comparadores[orden] || comparadores['nombre-asc']);
+  }, [carpetas, searchTerm, orden]);
+
+  const toggleSelectItem = (id) =>
+    setSelectedItems((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+
+  const getIncrementalName = (baseName) => {
+    const nombres = carpetas.map((carpeta) => normalizarTexto(carpeta.nombre));
+    if (!nombres.includes(normalizarTexto(baseName))) return baseName;
+
+    let contador = 1;
+    let nuevo = `${baseName} (${contador})`;
+    while (nombres.includes(normalizarTexto(nuevo))) {
+      contador += 1;
+      nuevo = `${baseName} (${contador})`;
+    }
+    return nuevo;
+  };
+
+  const handleCreateFolder = () => {
+    setNewFolderName('');
+    setShowCreateFolderModal(true);
+  };
+
+  const confirmCreateFolder = () => {
+    if (!newFolderName.trim()) {
+      toast.error('El nombre de la carpeta es obligatorio');
+      return;
+    }
+
+    crearCarpeta.mutate(
+      {
+        nombre: newFolderName.trim(),
+        carpetaPadreId: null,
+        moduloOrigen: 'banca_primer_piso',
+        tipoPersona: null,
+      },
+      {
+        onSuccess: () => {
+          toast.success('Carpeta creada correctamente');
+          setShowCreateFolderModal(false);
+          setNewFolderName('');
+        },
+        onError: (errorApi) => toast.error(errorApi?.message || 'No se pudo crear la carpeta'),
+      }
+    );
+  };
+
+  const handleRenameFolder = () => {
+    if (selectedItems.length !== 1) {
+      toast.error('Selecciona exactamente una carpeta para renombrar');
+      return;
+    }
+    const carpeta = carpetas.find((item) => item.id === selectedItems[0]);
+    if (!carpeta) return;
+
+    setItemToRename(carpeta);
+    setNewItemName(carpeta.nombre);
+    setShowRenameModal(true);
+  };
+
+  const confirmRenameFolder = () => {
+    if (!itemToRename) return;
+    if (!newItemName.trim()) {
+      toast.error('El nombre no puede quedar vacío');
+      return;
+    }
+
+    renombrarCarpeta.mutate(
+      { id: itemToRename.id, nombre: newItemName.trim() },
+      {
+        onSuccess: () => {
+          toast.success('Carpeta renombrada');
+          setShowRenameModal(false);
+          setItemToRename(null);
+          setNewItemName('');
+          setSelectedItems([]);
+        },
+        onError: (errorApi) => toast.error(errorApi?.message || 'No se pudo renombrar la carpeta'),
+      }
+    );
+  };
+
+  const handleMoveFolder = () => {
+    if (selectedItems.length === 0) {
+      toast.error('Selecciona al menos una carpeta para mover');
+      return;
+    }
+    setMoveDestination('');
+    setShowMoveModal(true);
+  };
+
+  const confirmMoveFolder = async () => {
+    if (!moveDestination) {
+      toast.error('Selecciona una carpeta de destino');
+      return;
+    }
+
+    const destino = moveDestination === 'root' ? null : Number(moveDestination);
+    const aMover = carpetas.filter(
+      (carpeta) => selectedItems.includes(carpeta.id) && Number(carpeta.id) !== destino
+    );
+
+    if (aMover.length === 0) {
+      toast.error('Selecciona carpetas distintas de la carpeta destino');
+      return;
+    }
+
+    try {
+      for (const carpeta of aMover) {
+        // eslint-disable-next-line no-await-in-loop
+        await moverCarpeta.mutateAsync({
+          id: carpeta.id,
+          nombre: carpeta.nombre,
+          carpetaPadreId: destino,
+        });
+      }
+      toast.success(`${aMover.length} carpeta(s) movida(s)`);
+      setShowMoveModal(false);
+      setMoveDestination('');
+      setSelectedItems([]);
+    } catch (error) {
+      toast.error(error.message || 'No se pudieron mover las carpetas');
+    }
+  };
+
+  const handleDeleteFolder = () => {
+    if (selectedItems.length === 0) {
+      toast.error('Selecciona al menos una carpeta para eliminar');
+      return;
+    }
+    setShowDeleteFolderModal(true);
+  };
+
+  const confirmDeleteFolder = async () => {
+    const aEliminar = carpetas.filter((carpeta) => selectedItems.includes(carpeta.id));
+    let eliminadas = 0;
+    let ultimoError = null;
+
+    for (const carpeta of aEliminar) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await eliminarCarpeta.mutateAsync(carpeta.id);
+        eliminadas += 1;
+      } catch (error) {
+        ultimoError = error;
+      }
+    }
+
+    if (eliminadas > 0) toast.success(`${eliminadas} carpeta(s) eliminada(s)`);
+    if (ultimoError) {
+      toast.error(ultimoError.message || 'No se pudieron eliminar todas las carpetas');
+    }
+
+    setShowDeleteFolderModal(false);
+    setSelectedItems([]);
+  };
+
+  const handleCopy = () => {
+    if (selectedItems.length === 0) {
+      toast.error('Selecciona al menos una carpeta para copiar');
+      return;
+    }
+    const items = carpetas.filter((carpeta) => selectedItems.includes(carpeta.id));
+    setClipboard(items);
+    toast.success(`${items.length} carpeta(s) copiada(s)`);
+  };
+
+  const handlePaste = async () => {
+    if (clipboard.length === 0) {
+      toast.error('No hay carpetas en el portapapeles');
+      return;
+    }
+
+    try {
+      for (const carpeta of clipboard) {
+        // eslint-disable-next-line no-await-in-loop
+        await crearCarpeta.mutateAsync({
+          nombre: getIncrementalName(carpeta.nombre),
+          carpetaPadreId: carpeta.carpetaPadreId ?? null,
+          moduloOrigen: 'banca_primer_piso',
+          tipoPersona: carpeta.tipoPersona || null,
+        });
+      }
+      toast.success(`${clipboard.length} carpeta(s) pegada(s)`);
+      setSelectedItems([]);
+    } catch (error) {
+      toast.error(error.message || 'No se pudieron pegar las carpetas');
+    }
+  };
+
+  const openShareModal = async (carpeta) => {
+    setShareFolder(carpeta);
+    setShareUserId('');
+    setSharePermiso('leer');
+    setComparticionesFolder([]);
+    setShowShareModal(true);
+    setCargandoComparticiones(true);
+    try {
+      const enviadas = await comparticionesService.enviadas();
+      setComparticionesFolder(
+        (Array.isArray(enviadas) ? enviadas : []).filter(
+          (c) =>
+            normalizarTexto(c.tipoRecurso) === 'carpeta' &&
+            Number(c.recursoId) === Number(carpeta.id) &&
+            c.activo &&
+            !c.expirada
+        )
+      );
+    } catch (error) {
+      toast.error(error.message || 'No se pudieron cargar las comparticiones');
+    } finally {
+      setCargandoComparticiones(false);
+    }
+  };
+
+  const handleShare = () => {
+    if (selectedItems.length === 0) {
+      toast.error('Selecciona una carpeta para compartir');
+      return;
+    }
+    const carpeta = carpetas.find((item) => item.id === selectedItems[0]);
+    if (carpeta) openShareModal(carpeta);
+  };
+
+  const confirmShare = async () => {
+    if (!shareFolder) return;
+    if (!shareUserId) {
+      toast.error('Selecciona el usuario con quien compartir');
+      return;
+    }
+
+    try {
+      await compartirCarpeta.mutateAsync({
+        tipoRecurso: 'carpeta',
+        recursoId: shareFolder.id,
+        usuarioDestinoId: Number(shareUserId),
+        permiso: sharePermiso,
+        fechaExpiracion: null,
+      });
+      toast.success('Carpeta compartida');
+      setShareUserId('');
+      await openShareModal(shareFolder);
+    } catch (error) {
+      toast.error(error.message || 'No se pudo compartir la carpeta');
+    }
+  };
+
+  const revocarComparticionCarpeta = async (comparticionId) => {
+    try {
+      await revocarComparticion.mutateAsync(comparticionId);
+      toast.success('Acceso revocado');
+      if (shareFolder) await openShareModal(shareFolder);
+    } catch (error) {
+      toast.error(error.message || 'No se pudo revocar el acceso');
+    }
+  };
+
+  const cargarArchivosCarpeta = async (carpetaId) => {
+    setCargandoDetalle(true);
+    try {
+      const respuesta = await archivosService.listar({ carpetaId });
+      const lista = Array.isArray(respuesta) ? respuesta : respuesta?.items || [];
+      setDetailFiles(lista.map(adaptArchivo));
+    } catch (error) {
+      toast.error(error.message || 'No se pudieron cargar los archivos');
+      setDetailFiles([]);
+    } finally {
+      setCargandoDetalle(false);
+    }
+  };
+
+  const openFolderDetail = (carpeta) => {
+    setDetailFolder(carpeta);
+    setShowDetailModal(true);
+    cargarArchivosCarpeta(carpeta.id);
+  };
+
+  const openProgressModal = (carpeta) => {
+    setProgressFolder(carpeta);
+    setShowProgressModal(true);
+  };
+
+  const openUploadModal = (carpetaId = '') => {
+    setUploadFolderId(carpetaId ? String(carpetaId) : '');
+    setShowUploadModal(true);
+  };
+
+  const procesarSubida = async (archivos, carpetaId) => {
+    const destino = carpetaId ? Number(carpetaId) : null;
+    let subidos = 0;
+    let ultimoError = null;
+
+    for (const archivo of archivos) {
+      try {
+        // eslint-disable-next-line no-await-in-loop
+        await subirArchivo.mutateAsync({ archivo, carpetaId: destino });
+        subidos += 1;
+      } catch (error) {
+        ultimoError = error;
+      }
+    }
+
+    if (subidos > 0) toast.success(`${subidos} archivo(s) subido(s)`);
+    if (ultimoError) {
+      toast.error(ultimoError.message || 'No se pudieron subir todos los archivos');
+    }
+    if (detailFolder) await cargarArchivosCarpeta(detailFolder.id);
+    return subidos > 0 && !ultimoError;
+  };
+
+  const descargarArchivoDetalle = async (archivo) => {
+    try {
+      const { blob, nombre } = await archivosService.descargar(archivo.id);
+      guardarBlob(blob, nombre && nombre !== 'archivo' ? nombre : archivo.nombre);
+      toast.success('Descarga iniciada');
+    } catch (error) {
+      toast.error(error.message || 'No se pudo descargar el archivo');
+    }
+  };
+
+  const eliminarArchivoDetalle = async (archivo) => {
+    try {
+      await eliminarArchivo.mutateAsync(archivo.id);
+      toast.success('Archivo eliminado');
+      if (detailFolder) await cargarArchivosCarpeta(detailFolder.id);
+    } catch (error) {
+      toast.error(error.message || 'No se pudo eliminar el archivo');
+    }
   };
 
   // Función para obtener el icono del banco
@@ -443,51 +785,49 @@ const BancaPrimerPiso = () => {
 
   // Función para manejar clic en banco
   const handleBancoClick = (banco) => {
-    setSelectedBanco(banco);
+    setSelectedBancoId(banco.id);
     setShowCuentasView(true);
   };
 
   // Función para volver a la vista de bancos
   const handleBackToBancos = () => {
     setShowCuentasView(false);
-    setSelectedBanco(null);
+    setSelectedBancoId(null);
   };
 
   // Funciones para CRUD de cuentas
   const handleCreateCuenta = () => {
     if (!selectedBanco) return;
-    
-    const newCuenta = {
-      id: Math.max(...selectedBanco.cuentas.map((c) => c.id), 0) + 1,
-      ...cuentaFormData
-    };
-    
-    const updatedBancos = bancos.map(banco => 
-      banco.id === selectedBanco.id 
-        ? { ...banco, cuentas: [...banco.cuentas, newCuenta] }
-        : banco
-    );
-    
-    setBancos(updatedBancos);
-    setSelectedBanco({ ...selectedBanco, cuentas: [...selectedBanco.cuentas, newCuenta] });
-    setCuentaFormData({
-      numeroCuenta: "",
-      clabe: "",
-      sucursal: "",
-      cliente: "",
-      telefono: "",
-      correo: "",
-      direccion: "",
-      accionistas: "",
-      firmante: "",
-      estatus: "Activa"
+
+    if (!cuentaFormData.numeroCuenta.trim() || !cuentaFormData.cliente.trim()) {
+      toast.error("El número de cuenta y el cliente son obligatorios");
+      return;
+    }
+
+    crearCuenta.mutate(toApiCuentaBancaria(cuentaFormData, selectedBanco.id), {
+      onSuccess: () => {
+        toast.success("Cuenta creada correctamente");
+        setCuentaFormData({ ...CUENTA_FORM_VACIO });
+        setIsCreateCuentaDialogOpen(false);
+      },
+      onError: (errorApi) => toast.error(errorApi?.message || "No se pudo crear la cuenta"),
     });
-    setIsCreateCuentaDialogOpen(false);
   };
 
   const handleEditCuenta = (cuenta) => {
     setEditingCuenta(cuenta);
-    setCuentaFormData(cuenta);
+    setCuentaFormData({
+      numeroCuenta: cuenta.numeroCuenta,
+      clabe: cuenta.clabe,
+      sucursal: cuenta.sucursal,
+      cliente: cuenta.cliente,
+      telefono: cuenta.telefono,
+      correo: cuenta.correo,
+      direccion: cuenta.direccion,
+      accionistas: cuenta.accionistas,
+      firmante: cuenta.firmante,
+      estatus: cuenta.estatus || "Activa",
+    });
     setIsEditCuentaDialogOpen(true);
   };
 
@@ -505,69 +845,48 @@ const BancaPrimerPiso = () => {
 
   // Nueva función para confirmar eliminación
   const confirmDeleteCuenta = () => {
-    if (!deletingCuentaId || !selectedBanco) return;
-    
-    const updatedCuentas = selectedBanco.cuentas.filter(cuenta => cuenta.id !== deletingCuentaId);
-    const updatedBancos = bancos.map(banco =>
-      banco.id === selectedBanco.id ? { ...banco, cuentas: updatedCuentas } : banco
-    );
-    
-    setBancos(updatedBancos);
-    setSelectedBanco({ ...selectedBanco, cuentas: updatedCuentas });
-    setIsDeleteCuentaDialogOpen(false);
-    setDeletingCuentaId(null);
+    if (!deletingCuentaId) return;
+
+    eliminarCuenta.mutate(deletingCuentaId, {
+      onSuccess: () => {
+        toast.success("Cuenta eliminada correctamente");
+        setIsDeleteCuentaDialogOpen(false);
+        setDeletingCuentaId(null);
+      },
+      onError: (errorApi) => toast.error(errorApi?.message || "No se pudo eliminar la cuenta"),
+    });
   };
 
   const handleUpdateCuenta = () => {
     if (!editingCuenta || !selectedBanco) return;
-    
-    const updatedCuentas = selectedBanco.cuentas.map(cuenta =>
-      cuenta.id === editingCuenta.id ? { ...cuenta, ...cuentaFormData } : cuenta
-    );
-    
-    const updatedBancos = bancos.map(banco =>
-      banco.id === selectedBanco.id ? { ...banco, cuentas: updatedCuentas } : banco
-    );
-    
-    setBancos(updatedBancos);
-    setSelectedBanco({ ...selectedBanco, cuentas: updatedCuentas });
-    setEditingCuenta(null);
-    setCuentaFormData({
-      numeroCuenta: "",
-      clabe: "",
-      sucursal: "",
-      cliente: "",
-      telefono: "",
-      correo: "",
-      direccion: "",
-      accionistas: "",
-      firmante: "",
-      estatus: "Activa"
-    });
-    setIsEditCuentaDialogOpen(false);
-  };
 
-  const handleDeleteCuenta = (cuentaId) => {
-    if (!selectedBanco) return;
-    
-    const updatedCuentas = selectedBanco.cuentas.filter(cuenta => cuenta.id !== cuentaId);
-    const updatedBancos = bancos.map(banco =>
-      banco.id === selectedBanco.id ? { ...banco, cuentas: updatedCuentas } : banco
+    if (!cuentaFormData.numeroCuenta.trim() || !cuentaFormData.cliente.trim()) {
+      toast.error("El número de cuenta y el cliente son obligatorios");
+      return;
+    }
+
+    actualizarCuenta.mutate(
+      {
+        id: editingCuenta.id,
+        payload: toApiCuentaBancaria(cuentaFormData, selectedBanco.id),
+      },
+      {
+        onSuccess: () => {
+          toast.success("Cuenta actualizada correctamente");
+          setEditingCuenta(null);
+          setCuentaFormData({ ...CUENTA_FORM_VACIO });
+          setIsEditCuentaDialogOpen(false);
+        },
+        onError: (errorApi) => toast.error(errorApi?.message || "No se pudo actualizar la cuenta"),
+      }
     );
-    
-    setBancos(updatedBancos);
-    setSelectedBanco({ ...selectedBanco, cuentas: updatedCuentas });
   };
 
   // Filtros para búsqueda
-  const filteredBancos = bancos.filter(banco =>
-    banco.nombreBanco.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    banco.descripcion.toLowerCase().includes(searchTerm.toLowerCase())
-  );
-
-  const filteredCarpetas = carpetas.filter(carpeta =>
-    carpeta.nombre.toLowerCase().includes(searchTerm.toLowerCase()) ||
-    carpeta.descripcion.toLowerCase().includes(searchTerm.toLowerCase())
+  const filteredBancos = bancos.filter(
+    (banco) =>
+      normalizarTexto(banco.nombreBanco).includes(normalizarTexto(searchTerm)) ||
+      normalizarTexto(banco.descripcion || '').includes(normalizarTexto(searchTerm))
   );
 
   // Estadísticas calculadas
@@ -671,9 +990,6 @@ const BancaPrimerPiso = () => {
 
           {/* Contenido condicional basado en la vista activa */}
           <div className="px-6 py-6">
-
-          {/* Contenido condicional basado en la vista activa */}
-          <div className="px-6 py-6">
             {activeView === "carpetas" && (
               /* Vista de Carpetas - Diseño Trámites Notariales */
               <>
@@ -689,16 +1005,28 @@ const BancaPrimerPiso = () => {
                   </div>
                   <div className="flex items-center gap-3">
                     <button 
+                      onClick={() => openUploadModal()}
                       className="flex items-center gap-2 px-4 py-2.5 bg-blue-600 hover:bg-blue-700 text-white rounded-lg font-medium transition-colors shadow-sm"
                     >
-                      <Download className="h-4 w-4" />
+                      <Upload className="h-4 w-4" />
                       Subir Archivo
                     </button>
                     <button 
+                      onClick={handleCreateFolder}
                       className="flex items-center gap-2 px-4 py-2.5 border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-lg font-medium transition-colors bg-white"
                     >
                       <Plus className="h-4 w-4" />
                       Nueva Carpeta
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => carpetasQuery.refetch()}
+                      disabled={carpetasQuery.isFetching}
+                      title="Actualizar carpetas"
+                      className="flex items-center gap-2 px-3 py-2.5 border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-lg font-medium transition-colors bg-white disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${carpetasQuery.isFetching ? 'animate-spin' : ''}`} />
+                      Actualizar
                     </button>
                   </div>
                 </div>
@@ -710,7 +1038,9 @@ const BancaPrimerPiso = () => {
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-xs text-gray-500 mb-1">Total Archivos</p>
-                        <p className="text-2xl font-bold text-blue-600">14</p>
+                        <p className="text-2xl font-bold text-blue-600">
+                          {carpetasQuery.isLoading ? '…' : totalArchivosModulo}
+                        </p>
                       </div>
                       <div className="p-2.5 bg-blue-50 rounded-lg">
                         <FileText className="h-6 w-6 text-blue-600" />
@@ -723,7 +1053,9 @@ const BancaPrimerPiso = () => {
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-xs text-gray-500 mb-1">Carpetas</p>
-                        <p className="text-2xl font-bold text-green-600">3</p>
+                        <p className="text-2xl font-bold text-green-600">
+                          {carpetasQuery.isLoading ? '…' : carpetas.length}
+                        </p>
                       </div>
                       <div className="p-2.5 bg-green-50 rounded-lg">
                         <FolderOpen className="h-6 w-6 text-green-600" />
@@ -736,7 +1068,9 @@ const BancaPrimerPiso = () => {
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-xs text-gray-500 mb-1">Compartidos</p>
-                        <p className="text-2xl font-bold text-purple-600">3</p>
+                        <p className="text-2xl font-bold text-purple-600">
+                          {enviadasQuery.isLoading ? '…' : totalCompartidos}
+                        </p>
                       </div>
                       <div className="p-2.5 bg-purple-50 rounded-lg">
                         <Users className="h-6 w-6 text-purple-600" />
@@ -749,7 +1083,15 @@ const BancaPrimerPiso = () => {
                     <div className="flex items-center justify-between">
                       <div>
                         <p className="text-xs text-gray-500 mb-1">Almacenamiento</p>
-                        <p className="text-2xl font-bold text-orange-600">0.1 GB</p>
+                        <p className="text-2xl font-bold text-orange-600">
+                          {carpetasQuery.isLoading
+                            ? '…'
+                            : totalAlmacenamiento >= 1024 ** 3
+                            ? `${(totalAlmacenamiento / 1024 ** 3).toFixed(1)} GB`
+                            : totalAlmacenamiento >= 1024 ** 2
+                            ? `${(totalAlmacenamiento / 1024 ** 2).toFixed(1)} MB`
+                            : `${totalAlmacenamiento} B`}
+                        </p>
                       </div>
                       <div className="p-2.5 bg-orange-50 rounded-lg">
                         <TrendingUp className="h-6 w-6 text-orange-600" />
@@ -772,62 +1114,106 @@ const BancaPrimerPiso = () => {
                 <div className="flex items-center justify-between mb-4 bg-white rounded-lg border border-gray-200 p-2">
                   <div className="flex items-center gap-1">
                     <button 
+                      onClick={handleCreateFolder}
                       className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
                     >
                       <Plus className="h-4 w-4" />
                       <span>Nuevo</span>
                     </button>
                     <button 
+                      onClick={handleCopy}
                       className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
                     >
                       <Copy className="h-4 w-4" />
                       <span>Copiar</span>
                     </button>
                     <button 
+                      onClick={handlePaste}
+                      disabled={clipboard.length === 0}
+                      title={clipboard.length === 0 ? 'Copia una carpeta primero' : 'Crear copias de las carpetas copiadas'}
                       className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
                     >
                       <Clipboard className="h-4 w-4" />
                       <span>Pegar</span>
                     </button>
                     <button 
+                      onClick={handleRenameFolder}
                       className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
                     >
                       <Edit className="h-4 w-4" />
                       <span>Renombrar</span>
                     </button>
                     <button 
+                      onClick={handleShare}
                       className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
                     >
                       <Share2 className="h-4 w-4" />
                       <span>Compartir</span>
                     </button>
                     <button 
+                      onClick={handleMoveFolder}
                       className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
                     >
                       <Move className="h-4 w-4" />
                       <span>Mover</span>
                     </button>
                     <button 
+                      onClick={handleDeleteFolder}
                       className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-red-600 transition-colors text-sm"
                     >
                       <Trash2 className="h-4 w-4" />
                       <span>Eliminar</span>
                     </button>
+                    {selectedItems.length > 0 && (
+                      <span className="ml-2 text-xs text-gray-500">
+                        {selectedItems.length} seleccionada(s)
+                      </span>
+                    )}
                   </div>
                   <div className="flex items-center gap-1">
+                    <div className="relative">
+                      <button 
+                        onClick={() => setMenuOrdenAbierto((abierto) => !abierto)}
+                        className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
+                      >
+                        <SortAsc className="h-4 w-4" />
+                        <span>Ordenar</span>
+                        <ChevronDown className="h-3.5 w-3.5" />
+                      </button>
+                      {menuOrdenAbierto && (
+                        <div className="absolute right-0 z-20 mt-1 w-56 rounded-lg border border-gray-200 bg-white py-1 shadow-lg">
+                          {OPCIONES_ORDEN.map((opcion) => (
+                            <button
+                              key={opcion.valor}
+                              onClick={() => {
+                                setOrden(opcion.valor);
+                                setMenuOrdenAbierto(false);
+                              }}
+                              className={`block w-full px-3 py-2 text-left text-sm hover:bg-gray-50 ${
+                                orden === opcion.valor ? 'font-medium text-blue-600' : 'text-gray-700'
+                              }`}
+                            >
+                              {opcion.etiqueta}
+                            </button>
+                          ))}
+                        </div>
+                      )}
+                    </div>
                     <button 
-                      className="flex items-center gap-1.5 px-3 py-2 hover:bg-gray-100 rounded-md text-gray-700 transition-colors text-sm"
-                    >
-                      <SortAsc className="h-4 w-4" />
-                      <span>Ordenar</span>
-                    </button>
-                    <button 
-                      className="p-2 hover:bg-gray-100 rounded-md transition-colors bg-blue-50 text-blue-600"
+                      onClick={() => setViewMode('grid')}
+                      title="Vista de cuadrícula"
+                      className={`p-2 rounded-md transition-colors ${
+                        viewMode === 'grid' ? 'bg-blue-50 text-blue-600' : 'text-gray-700 hover:bg-gray-100'
+                      }`}
                     >
                       <Grid3X3 className="h-4 w-4" />
                     </button>
                     <button 
-                      className="p-2 hover:bg-gray-100 rounded-md transition-colors text-gray-700"
+                      onClick={() => setViewMode('list')}
+                      title="Vista de lista"
+                      className={`p-2 rounded-md transition-colors ${
+                        viewMode === 'list' ? 'bg-blue-50 text-blue-600' : 'text-gray-700 hover:bg-gray-100'
+                      }`}
                     >
                       <List className="h-4 w-4" />
                     </button>
@@ -845,62 +1231,171 @@ const BancaPrimerPiso = () => {
                       onChange={(e) => setSearchTerm(e.target.value)}
                       className="w-full pl-11 pr-12 py-2.5 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent bg-white text-sm"
                     />
-                    <button className="absolute right-3 top-1/2 transform -translate-y-1/2 p-1.5 hover:bg-gray-100 rounded">
-                      <Settings className="h-4 w-4 text-gray-400" />
+                    <button
+                      type="button"
+                      onClick={() => carpetasQuery.refetch()}
+                      disabled={carpetasQuery.isFetching}
+                      title="Actualizar carpetas"
+                      className="absolute right-3 top-1/2 transform -translate-y-1/2 p-1.5 hover:bg-gray-100 rounded disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 text-gray-400 ${carpetasQuery.isFetching ? 'animate-spin' : ''}`} />
                     </button>
                   </div>
                 </div>
 
-                {/* Grid de Carpetas */}
-                <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
-                  {filteredCarpetas.map((carpeta) => (
-                    <div
-                      key={carpeta.id}
-                      className="bg-white border border-gray-200 rounded-lg p-4 hover:shadow-lg transition-all group relative cursor-pointer"
-                    >
-                      {/* Checkbox de selección */}
-                      <div className="absolute top-3 left-3 z-10">
-                        <input
-                          type="checkbox"
-                          className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"
-                        />
-                      </div>
-                      
-                      {/* Botones de progreso y compartir */}
-                      <div className="absolute top-3 right-3 flex items-center gap-2 z-10">
-                        <button
-                          className="flex items-center gap-1 px-2 py-1 text-xs text-purple-600 hover:bg-purple-50 rounded transition-colors"
-                          title="Ver progreso de documentos"
-                        >
-                          <TrendingUp className="h-3 w-3" />
-                          Progreso
-                        </button>
-                        
-                        <button
-                          className="flex items-center gap-1 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded transition-colors"
-                        >
-                          <UserCheck className="h-3 w-3" />
-                          Compartir
-                        </button>
-                      </div>
-                      
-                      {/* Contenido de la carpeta */}
-                      <div className="flex flex-col items-center text-center">
-                        <div className="mb-3 mt-4">
-                          <FolderOpen className="h-12 w-12 text-blue-500 group-hover:text-blue-600 transition-colors" />
+                {/* Estado de error de las carpetas */}
+                {carpetasQuery.isError && (
+                  <div className="mb-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                    <AlertCircle className="h-4 w-4" />
+                    No se pudieron cargar las carpetas
+                    {carpetasQuery.error?.message ? `: ${carpetasQuery.error.message}` : '.'}
+                    <button onClick={() => carpetasQuery.refetch()} className="underline font-medium">
+                      Reintentar
+                    </button>
+                  </div>
+                )}
+
+                {/* Carpetas reales del módulo (GET /api/Carpetas?moduloOrigen=banca_primer_piso) */}
+                {carpetasQuery.isLoading ? (
+                  <div className="flex items-center justify-center gap-2 py-16 text-gray-500">
+                    <Loader2 className="h-5 w-5 animate-spin" />
+                    <span className="text-sm">Cargando carpetas…</span>
+                  </div>
+                ) : carpetasFiltradas.length === 0 ? (
+                  <div className="bg-white border border-gray-200 rounded-lg p-8 text-center text-sm text-gray-500">
+                    {carpetas.length === 0
+                      ? 'Todavía no hay carpetas registradas en este módulo.'
+                      : 'No hay carpetas que coincidan con la búsqueda.'}
+                  </div>
+                ) : viewMode === 'grid' ? (
+                  <div className="grid grid-cols-1 md:grid-cols-3 lg:grid-cols-5 gap-4">
+                    {carpetasFiltradas.map((carpeta) => (
+                      <div
+                        key={carpeta.id}
+                        onClick={() => openFolderDetail(carpeta)}
+                        className="bg-white border border-gray-200 rounded-lg p-4 hover:shadow-lg transition-all group relative cursor-pointer"
+                      >
+                        {/* Checkbox de selección */}
+                        <div className="absolute top-3 left-3 z-10">
+                          <input
+                            type="checkbox"
+                            checked={selectedItems.includes(carpeta.id)}
+                            onClick={(e) => e.stopPropagation()}
+                            onChange={() => toggleSelectItem(carpeta.id)}
+                            className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"
+                          />
                         </div>
-                        <h3 className="text-sm font-medium text-gray-900 mb-1 truncate w-full">
-                          {carpeta.nombre}
-                        </h3>
-                        <p className="text-xs text-gray-500">{carpeta.documentos} docs</p>
-                        <p className="text-xs text-gray-400 mt-1">{carpeta.fechaActualizacion}</p>
+
+                        {/* Botones de progreso y compartir */}
+                        <div className="absolute top-3 right-3 flex items-center gap-2 z-10">
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openProgressModal(carpeta);
+                            }}
+                            className="flex items-center gap-1 px-2 py-1 text-xs text-purple-600 hover:bg-purple-50 rounded transition-colors"
+                            title="Ver progreso de documentos"
+                          >
+                            <TrendingUp className="h-3 w-3" />
+                            Progreso
+                          </button>
+
+                          <button
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              openShareModal(carpeta);
+                            }}
+                            className="flex items-center gap-1 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                            title="Compartir carpeta"
+                          >
+                            <UserCheck className="h-3 w-3" />
+                            Compartir
+                          </button>
+                        </div>
+
+                        {/* Contenido de la carpeta */}
+                        <div className="flex flex-col items-center text-center">
+                          <div className="mb-3 mt-4">
+                            <FolderOpen className="h-12 w-12 text-blue-500 group-hover:text-blue-600 transition-colors" />
+                          </div>
+                          <h3 className="text-sm font-medium text-gray-900 mb-1 truncate w-full">
+                            {carpeta.nombre}
+                          </h3>
+                          <p className="text-xs text-gray-500">{carpeta.totalArchivos || 0} docs</p>
+                          <p className="text-xs text-gray-400 mt-1">{carpeta.fechaActualizacion}</p>
+                        </div>
                       </div>
-                    </div>
-                  ))}
-                </div>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="overflow-hidden rounded-lg border border-gray-200 bg-white">
+                    <table className="w-full">
+                      <thead className="bg-gray-50 border-b border-gray-200">
+                        <tr>
+                          <th className="w-10 py-3 px-4" />
+                          <th className="text-left py-3 px-4 font-medium text-gray-900">Carpeta</th>
+                          <th className="text-left py-3 px-4 font-medium text-gray-900">Documentos</th>
+                          <th className="text-left py-3 px-4 font-medium text-gray-900">Tamaño</th>
+                          <th className="text-left py-3 px-4 font-medium text-gray-900">Última actualización</th>
+                          <th className="text-center py-3 px-4 font-medium text-gray-900">Acciones</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-gray-100">
+                        {carpetasFiltradas.map((carpeta) => (
+                          <tr key={carpeta.id} className="hover:bg-gray-50">
+                            <td className="py-3 px-4">
+                              <input
+                                type="checkbox"
+                                checked={selectedItems.includes(carpeta.id)}
+                                onChange={() => toggleSelectItem(carpeta.id)}
+                                className="w-4 h-4 text-blue-600 border-gray-300 rounded focus:ring-blue-500 cursor-pointer"
+                              />
+                            </td>
+                            <td className="py-3 px-4">
+                              <button
+                                onClick={() => openFolderDetail(carpeta)}
+                                className="flex items-center gap-2 text-sm font-medium text-gray-900 hover:text-blue-700"
+                              >
+                                <FolderOpen className="h-4 w-4 text-blue-500" />
+                                {carpeta.nombre}
+                              </button>
+                            </td>
+                            <td className="py-3 px-4 text-sm text-gray-600">{carpeta.totalArchivos || 0}</td>
+                            <td className="py-3 px-4 text-sm text-gray-600">{carpeta.tamanoLegible}</td>
+                            <td className="py-3 px-4 text-sm text-gray-600">{carpeta.fechaActualizacion}</td>
+                            <td className="py-3 px-4">
+                              <div className="flex items-center justify-center gap-1">
+                                <button
+                                  onClick={() => openProgressModal(carpeta)}
+                                  className="p-1 text-purple-600 hover:text-purple-800"
+                                  title="Ver progreso de documentos"
+                                >
+                                  <TrendingUp className="h-4 w-4" />
+                                </button>
+                                <button
+                                  onClick={() => openShareModal(carpeta)}
+                                  className="p-1 text-blue-600 hover:text-blue-800"
+                                  title="Compartir carpeta"
+                                >
+                                  <UserCheck className="h-4 w-4" />
+                                </button>
+                                <button
+                                  onClick={() => openUploadModal(carpeta.id)}
+                                  className="p-1 text-emerald-600 hover:text-emerald-800"
+                                  title="Subir archivo a esta carpeta"
+                                >
+                                  <Upload className="h-4 w-4" />
+                                </button>
+                              </div>
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                )}
               </>
             )}
-          </div>
 
             {activeView === "bancos" && !showCuentasView && (
               /* Vista de Gestión de Bancos */
@@ -969,17 +1464,61 @@ const BancaPrimerPiso = () => {
                     </h2>
                     <p className="text-sm text-gray-600 mt-1">Listado completo de bancos tradicionales registrados en el sistema</p>
                   </div>
-                  <button
-                    onClick={() => setIsCreateDialogOpen(true)}
-                    className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors"
-                  >
-                    <Plus className="h-4 w-4" />
-                    Registrar Nueva Plataforma
-                  </button>
+                  <div className="flex items-center gap-2">
+                    <button
+                      type="button"
+                      onClick={() => refetch()}
+                      disabled={isFetching}
+                      title="Actualizar listado"
+                      className="flex items-center gap-2 border border-gray-300 bg-white px-4 py-2 rounded-lg text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+                    >
+                      <RefreshCw className={`h-4 w-4 ${isFetching ? 'animate-spin' : ''}`} />
+                      Actualizar
+                    </button>
+                    <button
+                      onClick={() => setIsCreateDialogOpen(true)}
+                      className="bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg flex items-center gap-2 transition-colors"
+                    >
+                      <Plus className="h-4 w-4" />
+                      Registrar Nuevo Banco
+                    </button>
+                  </div>
                 </div>
 
                 {/* Tabla de Bancos */}
                 <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                  {isError && (
+                    <div className="m-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      <AlertCircle className="h-4 w-4" />
+                      No se pudieron cargar los bancos{error?.message ? `: ${error.message}` : '.'}
+                      <button onClick={() => refetch()} className="underline font-medium">
+                        Reintentar
+                      </button>
+                    </div>
+                  )}
+
+                  {isLoading && (
+                    <div className="flex items-center justify-center gap-2 py-16 text-gray-500">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <span className="text-sm">Cargando bancos…</span>
+                    </div>
+                  )}
+
+                  {!isLoading && !isError && filteredBancos.length === 0 && (
+                    <div className="text-center py-12">
+                      <Building2 className="h-12 w-12 text-gray-300 mx-auto mb-4" />
+                      <h3 className="text-lg font-medium text-gray-900 mb-2">
+                        {bancos.length === 0 ? 'No hay bancos registrados' : 'No hay bancos que coincidan'}
+                      </h3>
+                      <p className="text-gray-500">
+                        {bancos.length === 0
+                          ? 'Registra el primer banco de primer piso para comenzar.'
+                          : 'Ajusta la búsqueda para ver otros registros.'}
+                      </p>
+                    </div>
+                  )}
+
+                  {!isLoading && !isError && filteredBancos.length > 0 && (
                   <div className="overflow-x-auto">
                     <table className="w-full">
                       <thead className="bg-gray-50 border-b border-gray-200">
@@ -1026,6 +1565,12 @@ const BancaPrimerPiso = () => {
                                     type="checkbox"
                                     checked={banco.activo}
                                     onChange={() => toggleActivo(banco.id)}
+                                    disabled={!banco.activo}
+                                    title={
+                                      banco.activo
+                                        ? 'Desactivar banco'
+                                        : 'Próximamente: la API no permite reactivar un banco dado de baja'
+                                    }
                                     className="sr-only peer"
                                   />
                                   <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
@@ -1052,9 +1597,9 @@ const BancaPrimerPiso = () => {
                                   <Edit className="h-4 w-4" />
                                 </button>
                                 <button
-                                  onClick={() => handleDelete(banco.id)}
+                                  onClick={() => handleDelete(banco)}
                                   className="p-1 text-red-600 hover:text-red-800 transition-colors"
-                                  title="Eliminar"
+                                  title="Desactivar banco"
                                 >
                                   <Trash2 className="h-4 w-4" />
                                 </button>
@@ -1065,6 +1610,7 @@ const BancaPrimerPiso = () => {
                       </tbody>
                     </table>
                   </div>
+                  )}
                 </div>
               </>
             )}
@@ -1101,6 +1647,24 @@ const BancaPrimerPiso = () => {
 
                 {/* Tabla de Cuentas */}
                 <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+                  {isErrorCuentas && (
+                    <div className="m-4 flex flex-wrap items-center gap-2 rounded-lg border border-red-200 bg-red-50 px-3 py-2 text-xs text-red-700">
+                      <AlertCircle className="h-4 w-4" />
+                      No se pudieron cargar las cuentas{errorCuentas?.message ? `: ${errorCuentas.message}` : '.'}
+                      <button onClick={() => refetchCuentas()} className="underline font-medium">
+                        Reintentar
+                      </button>
+                    </div>
+                  )}
+
+                  {isLoadingCuentas && (
+                    <div className="flex items-center justify-center gap-2 py-16 text-gray-500">
+                      <Loader2 className="h-5 w-5 animate-spin" />
+                      <span className="text-sm">Cargando cuentas…</span>
+                    </div>
+                  )}
+
+                  {!isLoadingCuentas && !isErrorCuentas && (
                   <div className="overflow-x-auto">
                     <table className="w-full">
                       <thead className="bg-gray-50 border-b border-gray-200">
@@ -1190,7 +1754,9 @@ const BancaPrimerPiso = () => {
                     </table>
                   </div>
                   
-                  {selectedBanco.cuentas.length === 0 && (
+                  )}
+
+                  {!isLoadingCuentas && !isErrorCuentas && selectedBanco.cuentas.length === 0 && (
                     <div className="text-center py-12">
                       <Building2 className="h-12 w-12 text-gray-300 mx-auto mb-4" />
                       <h3 className="text-lg font-medium text-gray-900 mb-2">No hay cuentas registradas</h3>
@@ -1484,10 +2050,10 @@ const BancaPrimerPiso = () => {
               </button>
               <button
                 onClick={handleCreate}
-                disabled={!formData.nombreBanco.trim() || !formData.codigo?.trim()}
+                disabled={!formData.nombreBanco.trim() || !formData.codigo?.trim() || crearBanco.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
               >
-                Crear Banco
+                {crearBanco.isPending ? 'Creando…' : 'Crear Banco'}
               </button>
             </div>
           </div>
@@ -1581,10 +2147,10 @@ const BancaPrimerPiso = () => {
               </button>
               <button
                 onClick={handleUpdate}
-                disabled={!formData.nombreBanco.trim() || !formData.codigo?.trim()}
+                disabled={!formData.nombreBanco.trim() || !formData.codigo?.trim() || actualizarBanco.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
               >
-                Actualizar Banco
+                {actualizarBanco.isPending ? 'Actualizando…' : 'Actualizar Banco'}
               </button>
             </div>
           </div>
@@ -1750,10 +2316,10 @@ const BancaPrimerPiso = () => {
               </button>
               <button
                 onClick={handleCreateCuenta}
-                disabled={!cuentaFormData.numeroCuenta.trim() || !cuentaFormData.clabe.trim() || !cuentaFormData.cliente.trim()}
+                disabled={!cuentaFormData.numeroCuenta.trim() || !cuentaFormData.clabe.trim() || !cuentaFormData.cliente.trim() || crearCuenta.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
               >
-                Crear Cuenta
+                {crearCuenta.isPending ? 'Creando…' : 'Crear Cuenta'}
               </button>
             </div>
           </div>
@@ -1912,10 +2478,10 @@ const BancaPrimerPiso = () => {
               </button>
               <button
                 onClick={handleUpdateCuenta}
-                disabled={!cuentaFormData.numeroCuenta.trim() || !cuentaFormData.clabe.trim() || !cuentaFormData.cliente.trim()}
+                disabled={!cuentaFormData.numeroCuenta.trim() || !cuentaFormData.clabe.trim() || !cuentaFormData.cliente.trim() || actualizarCuenta.isPending}
                 className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
               >
-                Actualizar Cuenta
+                {actualizarCuenta.isPending ? 'Actualizando…' : 'Actualizar Cuenta'}
               </button>
             </div>
           </div>
@@ -2040,14 +2606,572 @@ const BancaPrimerPiso = () => {
               </button>
               <button
                 onClick={confirmDeleteCuenta}
-                className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700"
+                disabled={eliminarCuenta.isPending}
+                className="px-4 py-2 bg-red-600 text-white rounded hover:bg-red-700 disabled:bg-gray-300 disabled:cursor-not-allowed"
               >
-                Eliminar Cuenta
+                {eliminarCuenta.isPending ? 'Eliminando…' : 'Eliminar Cuenta'}
               </button>
             </div>
           </div>
         </div>
       )}
+
+      {/* Confirmación para desactivar un banco */}
+      {bancoAEliminar && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md mx-4">
+            <h3 className="text-lg font-semibold text-gray-900 mb-2">Desactivar banco</h3>
+            <p className="text-gray-600 mb-6">
+              El banco "{bancoAEliminar.nombreBanco}" quedará inactivo y dejará de estar disponible
+              para operaciones.
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setBancoAEliminar(null)}
+                className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={confirmDeleteBanco}
+                disabled={eliminarBanco.isPending}
+                className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+              >
+                {eliminarBanco.isPending ? 'Desactivando…' : 'Desactivar Banco'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Crear carpeta */}
+      {showCreateFolderModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md mx-4">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold text-gray-900">Nueva Carpeta</h3>
+              <button onClick={() => setShowCreateFolderModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <label className="block text-sm font-medium text-gray-700 mb-1">Nombre de la Carpeta *</label>
+            <input
+              type="text"
+              value={newFolderName}
+              onChange={(e) => setNewFolderName(e.target.value)}
+              placeholder="Ej: Expedientes 2026"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              autoFocus
+            />
+            <div className="flex gap-3 mt-6">
+              <button
+                onClick={() => setShowCreateFolderModal(false)}
+                className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={confirmCreateFolder}
+                disabled={crearCarpeta.isPending || !newFolderName.trim()}
+                className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
+              >
+                {crearCarpeta.isPending ? 'Creando…' : 'Crear Carpeta'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Renombrar carpeta */}
+      {showRenameModal && itemToRename && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md mx-4">
+            <h3 className="text-lg font-semibold text-gray-900 mb-4">Renombrar Carpeta</h3>
+            <input
+              type="text"
+              value={newItemName}
+              onChange={(e) => setNewItemName(e.target.value)}
+              placeholder="Nuevo nombre"
+              className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+              autoFocus
+            />
+            <div className="flex gap-3 mt-6">
+              <button
+                onClick={() => {
+                  setShowRenameModal(false);
+                  setItemToRename(null);
+                  setNewItemName('');
+                }}
+                className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={confirmRenameFolder}
+                disabled={renombrarCarpeta.isPending || !newItemName.trim()}
+                className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
+              >
+                {renombrarCarpeta.isPending ? 'Guardando…' : 'Renombrar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Mover carpetas */}
+      {showMoveModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md mx-4">
+            <h3 className="text-lg font-semibold text-gray-900 mb-4">Mover a</h3>
+            <div className="mb-4 max-h-64 overflow-y-auto border border-gray-200 rounded">
+              <div
+                onClick={() => setMoveDestination('root')}
+                className={`p-3 cursor-pointer hover:bg-blue-50 ${
+                  moveDestination === 'root' ? 'bg-blue-100 border-l-4 border-blue-600' : ''
+                }`}
+              >
+                <p className="font-medium text-gray-800">Raíz del módulo</p>
+                <p className="text-sm text-gray-600">Sin carpeta padre</p>
+              </div>
+              {carpetas.map((carpeta) => (
+                <div
+                  key={carpeta.id}
+                  onClick={() => setMoveDestination(String(carpeta.id))}
+                  className={`p-3 cursor-pointer hover:bg-blue-50 ${
+                    String(moveDestination) === String(carpeta.id)
+                      ? 'bg-blue-100 border-l-4 border-blue-600'
+                      : ''
+                  }`}
+                >
+                  <p className="font-medium text-gray-800">{carpeta.nombre}</p>
+                  <p className="text-sm text-gray-600">{carpeta.totalArchivos || 0} documentos</p>
+                </div>
+              ))}
+            </div>
+            <div className="flex gap-3">
+              <button
+                onClick={() => {
+                  setShowMoveModal(false);
+                  setMoveDestination('');
+                }}
+                className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={confirmMoveFolder}
+                disabled={moverCarpeta.isPending || !moveDestination}
+                className="flex-1 px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
+              >
+                {moverCarpeta.isPending ? 'Moviendo…' : 'Mover'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Eliminar carpetas */}
+      {showDeleteFolderModal && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-md mx-4">
+            <h3 className="text-lg font-semibold text-gray-900 mb-2">Confirmar eliminación</h3>
+            <p className="text-gray-600 mb-6">
+              ¿Deseas eliminar {selectedItems.length} carpeta(s)? Las carpetas con archivos o
+              subcarpetas no se pueden eliminar hasta vaciarlas.
+            </p>
+            <div className="flex gap-3">
+              <button
+                onClick={() => setShowDeleteFolderModal(false)}
+                className="flex-1 px-4 py-2 text-gray-700 bg-gray-100 hover:bg-gray-200 rounded-lg transition-colors"
+              >
+                Cancelar
+              </button>
+              <button
+                onClick={confirmDeleteFolder}
+                disabled={eliminarCarpeta.isPending}
+                className="flex-1 px-4 py-2 bg-red-600 text-white rounded-lg hover:bg-red-700 transition-colors disabled:bg-gray-300 disabled:cursor-not-allowed"
+              >
+                {eliminarCarpeta.isPending ? 'Eliminando…' : 'Eliminar'}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Subir archivos */}
+      <UploadFilesModal
+        isOpen={showUploadModal}
+        carpetas={carpetas}
+        defaultFolderId={uploadFolderId}
+        onClose={() => setShowUploadModal(false)}
+        onUpload={procesarSubida}
+      />
+
+      {/* Detalle de carpeta con sus archivos */}
+      {showDetailModal && detailFolder && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg w-full max-w-3xl max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">
+              <div className="flex items-center gap-3">
+                <FolderOpen className="h-6 w-6 text-blue-600" />
+                <div>
+                  <h3 className="text-lg font-semibold text-gray-900">{detailFolder.nombre}</h3>
+                  <p className="text-sm text-gray-500">
+                    {detailFolder.totalArchivos || 0} archivo(s) · {detailFolder.tamanoLegible}
+                  </p>
+                </div>
+              </div>
+              <button onClick={() => setShowDetailModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="flex justify-end px-6 pt-4">
+              <button
+                onClick={() => openUploadModal(detailFolder.id)}
+                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm transition-colors"
+              >
+                <Upload className="h-4 w-4" />
+                Subir archivo aquí
+              </button>
+            </div>
+
+            <div className="p-6">
+              {cargandoDetalle ? (
+                <div className="flex items-center justify-center gap-2 py-10 text-gray-500">
+                  <Loader2 className="h-5 w-5 animate-spin" />
+                  <span className="text-sm">Cargando archivos…</span>
+                </div>
+              ) : detailFiles.length === 0 ? (
+                <p className="py-8 text-center text-sm text-gray-500">
+                  Esta carpeta todavía no tiene archivos.
+                </p>
+              ) : (
+                <div className="overflow-hidden rounded-lg border border-gray-200">
+                  <table className="w-full">
+                    <thead className="bg-gray-50 border-b border-gray-200">
+                      <tr>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Archivo</th>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Tamaño</th>
+                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Modificado</th>
+                        <th className="text-center py-2 px-3 text-xs font-medium text-gray-900">Acciones</th>
+                      </tr>
+                    </thead>
+                    <tbody className="divide-y divide-gray-100">
+                      {detailFiles.map((archivo) => (
+                        <tr key={archivo.id} className="hover:bg-gray-50">
+                          <td className="py-2 px-3">
+                            <div className="flex items-center gap-2">
+                              <FileText className="h-4 w-4 text-blue-500" />
+                              <span className="text-sm text-gray-900">{archivo.nombre}</span>
+                            </div>
+                          </td>
+                          <td className="py-2 px-3 text-sm text-gray-600">{archivo.size}</td>
+                          <td className="py-2 px-3 text-sm text-gray-600">{archivo.fechaModificacion}</td>
+                          <td className="py-2 px-3">
+                            <div className="flex items-center justify-center gap-1">
+                              <button
+                                onClick={() => descargarArchivoDetalle(archivo)}
+                                className="p-1 text-blue-600 hover:text-blue-800"
+                                title="Descargar"
+                              >
+                                <Download className="h-4 w-4" />
+                              </button>
+                              <button
+                                onClick={() => eliminarArchivoDetalle(archivo)}
+                                className="p-1 text-red-600 hover:text-red-800"
+                                title="Eliminar archivo"
+                              >
+                                <Trash2 className="h-4 w-4" />
+                              </button>
+                            </div>
+                          </td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Progreso de documentos de una carpeta */}
+      {showProgressModal && progressFolder && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-lg mx-4">
+            <div className="flex items-center justify-between mb-4">
+              <h3 className="text-lg font-semibold text-gray-900">Progreso de documentos</h3>
+              <button onClick={() => setShowProgressModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+            <p className="text-sm text-gray-600 mb-4">{progressFolder.nombre}</p>
+            <div className="grid grid-cols-2 gap-4">
+              <div className="rounded-lg bg-blue-50 p-4 text-center">
+                <p className="text-2xl font-bold text-blue-600">{progressFolder.totalArchivos || 0}</p>
+                <p className="text-xs text-blue-700">Documentos cargados</p>
+              </div>
+              <div className="rounded-lg bg-green-50 p-4 text-center">
+                <p className="text-2xl font-bold text-green-600">{progressFolder.totalSubcarpetas || 0}</p>
+                <p className="text-xs text-green-700">Subcarpetas</p>
+              </div>
+              <div className="rounded-lg bg-purple-50 p-4 text-center">
+                <p className="text-2xl font-bold text-purple-600">{progressFolder.tamanoLegible}</p>
+                <p className="text-xs text-purple-700">Almacenamiento usado</p>
+              </div>
+              <div className="rounded-lg bg-orange-50 p-4 text-center">
+                <p className="text-sm font-bold text-orange-600">{progressFolder.fechaActualizacion}</p>
+                <p className="text-xs text-orange-700">Última actualización</p>
+              </div>
+            </div>
+            <div className="mt-6 flex justify-end">
+              <button
+                onClick={() => {
+                  setShowProgressModal(false);
+                  openFolderDetail(progressFolder);
+                }}
+                className="px-4 py-2 bg-blue-600 hover:bg-blue-700 text-white rounded-lg text-sm transition-colors"
+              >
+                Ver archivos
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Compartir carpeta */}
+      {showShareModal && shareFolder && (
+        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+          <div className="bg-white rounded-lg p-6 w-full max-w-xl mx-4 max-h-[90vh] overflow-y-auto">
+            <div className="flex items-center justify-between mb-4">
+              <div>
+                <h3 className="text-lg font-semibold text-gray-900">Compartir carpeta</h3>
+                <p className="text-sm text-gray-500">{shareFolder.nombre}</p>
+              </div>
+              <button onClick={() => setShowShareModal(false)} className="text-gray-400 hover:text-gray-600">
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="grid grid-cols-1 md:grid-cols-3 gap-3 items-end">
+              <div className="md:col-span-2">
+                <label className="block text-sm font-medium text-gray-700 mb-1">Usuario</label>
+                <select
+                  value={shareUserId}
+                  onChange={(e) => setShareUserId(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="">Selecciona un usuario</option>
+                  {usuariosDirectorio.map((usuario) => (
+                    <option key={usuario.id} value={usuario.id}>
+                      {usuario.nombre} — {usuario.email}
+                    </option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-sm font-medium text-gray-700 mb-1">Permiso</label>
+                <select
+                  value={sharePermiso}
+                  onChange={(e) => setSharePermiso(e.target.value)}
+                  className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+                >
+                  <option value="ver">Ver</option>
+                  <option value="leer">Leer</option>
+                  <option value="editar">Editar</option>
+                  <option value="compartir">Compartir</option>
+                </select>
+              </div>
+            </div>
+            <button
+              onClick={confirmShare}
+              disabled={compartirCarpeta.isPending || !shareUserId}
+              className="mt-3 w-full px-4 py-2 bg-blue-600 hover:bg-blue-700 disabled:bg-gray-300 text-white rounded-lg transition-colors"
+            >
+              {compartirCarpeta.isPending ? 'Compartiendo…' : 'Compartir'}
+            </button>
+
+            <h4 className="mt-6 mb-2 text-sm font-semibold text-gray-900">Accesos vigentes</h4>
+            {cargandoComparticiones ? (
+              <div className="flex items-center gap-2 py-3 text-sm text-gray-500">
+                <Loader2 className="h-4 w-4 animate-spin" /> Cargando accesos…
+              </div>
+            ) : comparticionesFolder.length === 0 ? (
+              <p className="py-3 text-sm text-gray-500">Esta carpeta todavía no está compartida.</p>
+            ) : (
+              <ul className="divide-y divide-gray-100 rounded-lg border border-gray-200">
+                {comparticionesFolder.map((comparticion) => (
+                  <li key={comparticion.id} className="flex items-center justify-between px-3 py-2">
+                    <div>
+                      <p className="text-sm font-medium text-gray-900">
+                        {comparticion.nombreUsuarioDestino || 'Usuario'}
+                      </p>
+                      <p className="text-xs text-gray-500">{comparticion.correoUsuarioDestino}</p>
+                    </div>
+                    <div className="flex items-center gap-3">
+                      <span className="rounded-full bg-blue-100 px-2 py-0.5 text-xs font-medium text-blue-800">
+                        {comparticion.permiso}
+                      </span>
+                      <button
+                        onClick={() => revocarComparticionCarpeta(comparticion.id)}
+                        className="text-red-600 hover:text-red-800"
+                        title="Revocar acceso"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </div>
+                  </li>
+                ))}
+              </ul>
+            )}
+
+            <div className="mt-6 flex justify-end">
+              <button
+                onClick={() => setShowShareModal(false)}
+                className="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 rounded-lg transition-colors"
+              >
+                Cerrar
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </div>
+  );
+};
+
+/**
+ * Subida de archivos del módulo. El backend solo acepta PDF, DOCX, XLSX, JPG y PNG;
+ * los archivos viajan por /api/Archivos/upload con ModuloOrigen=banca_primer_piso.
+ */
+const FORMATOS_PERMITIDOS = '.pdf,.docx,.xlsx,.jpg,.jpeg,.png';
+
+const UploadFilesModal = ({ isOpen, carpetas, defaultFolderId, onClose, onUpload }) => {
+  const inputRef = useRef(null);
+  const [archivos, setArchivos] = useState([]);
+  const [carpetaDestino, setCarpetaDestino] = useState('');
+  const [subiendo, setSubiendo] = useState(false);
+
+  useEffect(() => {
+    if (!isOpen) return;
+    setArchivos([]);
+    setCarpetaDestino(defaultFolderId ? String(defaultFolderId) : '');
+  }, [isOpen, defaultFolderId]);
+
+  if (!isOpen) return null;
+
+  const agregarArchivos = (e) => {
+    const seleccionados = Array.from(e.target.files || []);
+    setArchivos((prev) => [...prev, ...seleccionados]);
+    e.target.value = '';
+  };
+
+  const procesar = async () => {
+    setSubiendo(true);
+    try {
+      const completo = await onUpload(archivos, carpetaDestino);
+      if (completo) onClose();
+    } finally {
+      setSubiendo(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
+      <div className="bg-white rounded-lg max-w-2xl w-full max-h-[85vh] flex flex-col">
+        <div className="flex items-center justify-between border-b border-gray-200 p-6">
+          <div className="flex items-center gap-3">
+            <CloudUpload className="h-6 w-6 text-blue-600" />
+            <div>
+              <h3 className="text-lg font-semibold text-gray-900">Subir archivos</h3>
+              <p className="text-sm text-gray-600">PDF, DOCX, XLSX, JPG o PNG</p>
+            </div>
+          </div>
+          <button onClick={onClose} className="p-2 hover:bg-gray-100 rounded-lg">
+            <X className="h-5 w-5 text-gray-600" />
+          </button>
+        </div>
+
+        <div className="border-b border-gray-100 px-6 py-4">
+          <label className="block text-sm font-medium text-gray-700 mb-1">Carpeta destino</label>
+          <select
+            value={carpetaDestino}
+            onChange={(e) => setCarpetaDestino(e.target.value)}
+            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500"
+          >
+            <option value="">Raíz del módulo</option>
+            {carpetas.map((carpeta) => (
+              <option key={carpeta.id} value={carpeta.id}>
+                {carpeta.nombre}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        <div className="flex-1 overflow-auto p-6">
+          {archivos.length === 0 ? (
+            <div
+              onClick={() => inputRef.current?.click()}
+              className="border-2 border-dashed border-gray-300 rounded-lg p-8 text-center cursor-pointer hover:border-blue-500 hover:bg-blue-50 transition-colors"
+            >
+              <CloudUpload className="h-12 w-12 text-gray-400 mx-auto mb-3" />
+              <h4 className="text-lg font-medium text-gray-900 mb-1">Selecciona archivos</h4>
+              <p className="text-sm text-gray-600">Haz clic aquí para elegir uno o varios archivos</p>
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {archivos.map((archivo, indice) => (
+                <div key={`${archivo.name}-${indice}`} className="flex items-center gap-3 p-3 border border-gray-200 rounded-lg">
+                  <FileText className="h-8 w-8 text-blue-500 flex-shrink-0" />
+                  <div className="flex-1">
+                    <h4 className="font-medium text-gray-900">{archivo.name}</h4>
+                    <p className="text-sm text-gray-600">{(archivo.size / 1024).toFixed(1)} KB</p>
+                  </div>
+                  <button
+                    onClick={() => setArchivos((prev) => prev.filter((_, i) => i !== indice))}
+                    className="p-1 hover:bg-red-100 rounded text-red-600"
+                    title="Quitar de la lista"
+                  >
+                    <X className="h-5 w-5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center justify-between border-t border-gray-200 p-6">
+          <button
+            onClick={() => inputRef.current?.click()}
+            className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50"
+          >
+            Seleccionar más archivos
+          </button>
+          <div className="flex items-center gap-3">
+            <button onClick={onClose} className="px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50">
+              Cancelar
+            </button>
+            <button
+              onClick={procesar}
+              disabled={archivos.length === 0 || subiendo}
+              className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 disabled:opacity-50 disabled:cursor-not-allowed"
+            >
+              {subiendo ? 'Subiendo…' : 'Subir archivos'}
+            </button>
+          </div>
+        </div>
+
+        <input
+          ref={inputRef}
+          type="file"
+          multiple
+          accept={FORMATOS_PERMITIDOS}
+          onChange={agregarArchivos}
+          className="hidden"
+        />
+      </div>
     </div>
   );
 };

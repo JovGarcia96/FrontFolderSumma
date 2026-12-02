@@ -1,0 +1,202 @@
+import React, {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useState,
+} from 'react';
+import { useNavigate } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
+import tokenStorage from '../apis/localstorage';
+import authService from '../apis/services/auth';
+import { onSessionExpired } from '../apis/http';
+import { normalizarTexto } from '../utils/format';
+
+/**
+ * Contexto de sesión.
+ *
+ * - Guarda el usuario y sus permisos, no la contraseña.
+ * - Al recargar, valida el token contra /api/Auth/me (que además revalida que
+ *   el usuario siga activo y trae permisos frescos).
+ * - Escucha el evento de "sesión expirada" del cliente HTTP: si el refresh
+ *   falla, limpia todo y manda al login sin dejar la UI en un estado a medias.
+ *
+ * Sobre permisos: el frontend solo OCULTA lo que el usuario no puede usar.
+ * La decisión real la toma el backend en cada endpoint (RBAC + ACL). Si la
+ * tabla de permisos está vacía (instalación nueva), se permite la navegación
+ * para no bloquear a los administradores; el servidor seguirá respondiendo 403.
+ */
+
+const SessionContext = createContext(null);
+
+export const SessionProvider = ({ children }) => {
+  const navigate = useNavigate();
+  const queryClient = useQueryClient();
+
+  const [sesion, setSesion] = useState(() => tokenStorage.get());
+  const [estado, setEstado] = useState(() => (tokenStorage.get() ? 'validando' : 'anonimo'));
+
+  // Validación inicial del token guardado.
+  useEffect(() => {
+    let vigente = true;
+
+    if (!tokenStorage.get()) {
+      setEstado('anonimo');
+      return undefined;
+    }
+
+    (async () => {
+      try {
+        const data = await authService.me();
+        const actualizada = tokenStorage.update({
+          user: data.usuario,
+          permissions: data.permisos,
+          permissionsResource: data.permisosRecurso,
+          requiereCambioPassword: data.requiereCambioPassword,
+          expiresAt: data.expiraEn || tokenStorage.get()?.expiresAt,
+        });
+        if (vigente) {
+          setSesion(actualizada);
+          setEstado('autenticado');
+        }
+      } catch {
+        tokenStorage.clear();
+        if (vigente) {
+          setSesion(null);
+          setEstado('anonimo');
+        }
+      }
+    })();
+
+    return () => {
+      vigente = false;
+    };
+  }, []);
+
+  // El cliente HTTP avisa cuando el refresh token ya no sirve.
+  useEffect(
+    () =>
+      onSessionExpired(() => {
+        tokenStorage.clear();
+        queryClient.clear();
+        setSesion(null);
+        setEstado('anonimo');
+        navigate('/login', {
+          replace: true,
+          state: { motivo: 'Tu sesión expiró. Inicia sesión de nuevo.' },
+        });
+      }),
+    [navigate, queryClient]
+  );
+
+  const iniciarSesion = useCallback(
+    async (usuario, contrasena) => {
+      const data = await authService.login(usuario, contrasena);
+      const nueva = tokenStorage.set({
+        accessToken: data.token,
+        refreshToken: data.refreshToken,
+        expiresAt: data.expiraEn,
+        user: data.usuario,
+        permissions: data.permisos,
+        permissionsResource: data.permisosRecurso,
+        requiereCambioPassword: data.requiereCambioPassword,
+      });
+      setSesion(nueva);
+      setEstado('autenticado');
+      queryClient.clear();
+      return nueva;
+    },
+    [queryClient]
+  );
+
+  const cerrarSesion = useCallback(
+    async ({ silencioso = false } = {}) => {
+      const refreshToken = tokenStorage.getRefreshToken();
+      try {
+        if (refreshToken) await authService.logout(refreshToken);
+      } catch {
+        // Si la API no responde, la sesión local se cierra igual.
+      } finally {
+        tokenStorage.clear();
+        queryClient.clear();
+        setSesion(null);
+        setEstado('anonimo');
+        if (!silencioso) navigate('/login', { replace: true });
+      }
+    },
+    [navigate, queryClient]
+  );
+
+  // Se memoizan para que los callbacks y el value del contexto no cambien en cada render.
+  const permisos = useMemo(() => sesion?.permissions || [], [sesion]);
+  const permisosRecurso = useMemo(() => sesion?.permissionsResource || [], [sesion]);
+  const usuario = sesion?.user || null;
+  const requiereCambioPassword = Boolean(sesion?.requiereCambioPassword);
+
+  const esAdministrador =
+    normalizarTexto(usuario?.rol || '') === 'administrador' ||
+    Number(usuario?.numeroNivel) === 1;
+
+  const hasPermiso = useCallback(
+    (clave) => {
+      if (!clave) return true;
+      if (esAdministrador) return true;
+      if (!permisos.length) return true; // catálogo vacío: el backend decide
+      return permisos.includes('*') || permisos.includes(clave);
+    },
+    [permisos, esAdministrador]
+  );
+
+  const hasPermisoRecurso = useCallback(
+    (clave) => {
+      if (!clave) return true;
+      if (esAdministrador) return true;
+      return permisosRecurso.includes(clave);
+    },
+    [permisosRecurso, esAdministrador]
+  );
+
+  const valor = useMemo(
+    () => ({
+      sesion,
+      usuario,
+      permisos,
+      permisosRecurso,
+      requiereCambioPassword,
+      estado,
+      autenticado: estado === 'autenticado',
+      validando: estado === 'validando',
+      esAdministrador,
+      iniciarSesion,
+      cerrarSesion,
+      hasPermiso,
+      hasPermisoRecurso,
+    }),
+    [
+      sesion,
+      usuario,
+      permisos,
+      permisosRecurso,
+      requiereCambioPassword,
+      estado,
+      esAdministrador,
+      iniciarSesion,
+      cerrarSesion,
+      hasPermiso,
+      hasPermisoRecurso,
+    ]
+  );
+
+  return <SessionContext.Provider value={valor}>{children}</SessionContext.Provider>;
+};
+
+export const useSession = () => {
+  const contexto = useContext(SessionContext);
+  if (!contexto) {
+    throw new Error('useSession debe usarse dentro de <SessionProvider>.');
+  }
+  return contexto;
+};
+
+export default SessionContext;

@@ -1,0 +1,47 @@
+import api, { apiSinSesion } from '../http';
+import endpoints from '../endpoints';
+
+/**
+ * Servicio de sesión. La contraseña viaja una sola vez, en el cuerpo del login,
+ * y nunca se guarda en el navegador ni se registra en consola.
+ */
+export const authService = {
+  /**
+   * Inicia sesión con usuario o correo electrónico.
+   * @returns {Promise<{token, refreshToken, expiraEn, usuario, permisos, permisosRecurso}>}
+   */
+  async login(usuario, contrasena) {
+    const { data } = await apiSinSesion.post(endpoints.auth.login, {
+      usuario: usuario.trim(),
+      // La contraseña NO se recorta: los espacios pueden ser parte válida.
+      contrasena,
+    });
+    return data;
+  },
+
+  /**
+   * Cambia la contraseña del usuario autenticado. El backend exige la actual,
+   * aplica la política y revoca las sesiones: después hay que iniciar sesión.
+   */
+  async cambiarPassword(contrasenaActual, contrasenaNueva) {
+    const { data } = await api.put(endpoints.auth.password, {
+      contrasenaActual,
+      contrasenaNueva,
+    });
+    return data;
+  },
+
+  async me() {
+    const { data } = await api.get(endpoints.auth.me);
+    return data;
+  },
+
+  async logout(refreshToken) {
+    const { data } = await api.post(endpoints.auth.logout, {
+      refreshToken: refreshToken || null,
+    });
+    return data;
+  },
+};
+
+export default authService;

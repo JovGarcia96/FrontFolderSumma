@@ -1,10 +1,12 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { motion } from 'framer-motion';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
 import { Label } from '../ui/label';
 import { cn } from '../../lib/utils';
+import { useSession } from '../../context/SessionContext';
+import { ApiError } from '../../apis/errors';
 import {
   Eye,
   EyeOff,
@@ -206,23 +208,40 @@ const AnimatedLetters = ({ text, className = "" }) => {
 
 const Login = () => {
   const navigate = useNavigate();
+  const location = useLocation();
+  const { iniciarSesion, autenticado, requiereCambioPassword } = useSession();
   const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({ username: '', password: '' });
   const [errors, setErrors] = useState({ username: '', password: '' });
   const [isLoading, setIsLoading] = useState(false);
+
+  // Si la sesión sigue vigente, no tiene sentido mostrar el formulario.
+  useEffect(() => {
+    if (autenticado) {
+      navigate(requiereCambioPassword ? '/cambiar-password' : '/dashboard', { replace: true });
+    }
+  }, [autenticado, requiereCambioPassword, navigate]);
+
+  // Mensaje enviado por ProtectedRoute o por el cierre de sesión automático.
+  useEffect(() => {
+    if (location.state?.motivo) {
+      toast.error(location.state.motivo);
+      navigate(location.pathname, { replace: true, state: {} });
+    }
+  }, [location, navigate]);
 
   const validateForm = () => {
     const newErrors = { username: '', password: '' };
     let isValid = true;
 
     const userNameTrim = formData.username.trim();
-    const passUserTrim = formData.password.trim();
 
     if (!userNameTrim) {
       newErrors.username = 'El nombre de usuario es requerido';
       isValid = false;
     }
-    if (!passUserTrim) {
+    // La contraseña NO se recorta: los espacios pueden ser parte válida.
+    if (!formData.password) {
       newErrors.password = 'La contraseña es requerida';
       isValid = false;
     }
@@ -242,14 +261,30 @@ const Login = () => {
     }
 
     try {
-      // Simulación de autenticación
-      await new Promise(resolve => setTimeout(resolve, 1000));
-      
-      // Aquí iría la lógica real de autenticación
+      const sesion = await iniciarSesion(formData.username, formData.password);
+
+      // Contraseña temporal o vencida (más de Security:DiasCambioPassword):
+      // no se entra a los módulos hasta renovarla.
+      if (sesion?.requiereCambioPassword) {
+        toast('Debes cambiar tu contraseña antes de continuar.', { duration: 5000 });
+        navigate('/cambiar-password', { replace: true });
+        return;
+      }
+
       toast.success("Inicio de sesión exitoso.");
-      navigate('/dashboard');
+      const destino = location.state?.desde?.pathname || '/dashboard';
+      navigate(destino, { replace: true });
     } catch (error) {
-      toast.error("Usuario y/o contraseña inválidos.");
+      // El backend distingue cuenta bloqueada, inactiva y credenciales inválidas.
+      const mensaje =
+        error instanceof ApiError
+          ? error.message
+          : 'Usuario y/o contraseña inválidos.';
+      toast.error(mensaje);
+      setFormData((prev) => ({ ...prev, password: '' }));
+      // El mensaje queda visible bajo el campo (no solo en el toast) para que
+      // el usuario sepa por qué no pasó: credenciales, cuenta bloqueada o inactiva.
+      setErrors((prev) => ({ ...prev, password: mensaje }));
     } finally {
       setIsLoading(false);
     }
