@@ -459,14 +459,18 @@ const INDICADORES_PERMISO = [
 
 const MisArchivos = () => {
   const navigate = useNavigate();
-  const { hasPermiso } = useSession();
+  const { hasPermiso, esAdministrador } = useSession();
   const [searchParams, setSearchParams] = useSearchParams();
   const tabParam = searchParams.get('tab');
 
   // REF PARA EL INPUT
   const folderNameInputRef = useRef(null);
 
-  const [activeTab, setActiveTab] = useState(tabParam || 'mis-archivos');
+  // Solo el administrador ve la pestaña de compartidos: cada usuario ve únicamente sus
+  // archivos propios; lo que le comparten desde Trámites aparece en su banca.
+  const [activeTab, setActiveTab] = useState(
+    tabParam === 'compartidos' && !esAdministrador ? 'mis-archivos' : tabParam || 'mis-archivos'
+  );
   const [viewMode, setViewMode] = useState('grid');
   const [searchQuery, setSearchQuery] = useState('');
   const [filtroTipo, setFiltroTipo] = useState('todos');
@@ -649,8 +653,10 @@ const MisArchivos = () => {
     error: errorBusquedaArchivosObj,
     refetch: recargarBusquedaArchivos,
   } = useQuery({
-    queryKey: ['archivos', { buscar: busqueda, incluirCompartidos: true }],
-    queryFn: () => archivosService.listar({ buscar: busqueda, incluirCompartidos: true }),
+    queryKey: ['archivos', { buscar: busqueda, incluirCompartidos: false }],
+    // Mis Archivos muestra únicamente lo propio: lo compartido desde Trámites aparece
+    // en Banca Primer Piso o Segundo Piso según el nivel del usuario.
+    queryFn: () => archivosService.listar({ buscar: busqueda, incluirCompartidos: false }),
     enabled: busquedaActiva,
     placeholderData: keepPreviousData,
   });
@@ -2074,7 +2080,7 @@ const MisArchivos = () => {
 
             {/* Tabs */}
             <Tabs className="space-y-4">
-              <TabsList className="grid w-full grid-cols-3 lg:w-[600px]">
+              <TabsList className={`grid w-full ${esAdministrador ? 'grid-cols-3' : 'grid-cols-2'} lg:w-[600px]`}>
                 <TabsTrigger
                   value="mis-archivos"
                   active={activeTab === 'mis-archivos'}
@@ -2084,15 +2090,17 @@ const MisArchivos = () => {
                   <Folder className="h-4 w-4" />
                   Mis Archivos
                 </TabsTrigger>
-                <TabsTrigger
-                  value="compartidos"
-                  active={activeTab === 'compartidos'}
-                  onSelect={setActiveTab}
-                  className="flex items-center gap-2"
-                >
-                  <Share2 className="h-4 w-4" />
-                  Compartidos
-                </TabsTrigger>
+                {esAdministrador && (
+                  <TabsTrigger
+                    value="compartidos"
+                    active={activeTab === 'compartidos'}
+                    onSelect={setActiveTab}
+                    className="flex items-center gap-2"
+                  >
+                    <Share2 className="h-4 w-4" />
+                    Compartidos
+                  </TabsTrigger>
+                )}
                 <TabsTrigger
                   value="recientes"
                   active={activeTab === 'recientes'}
@@ -2275,7 +2283,8 @@ const MisArchivos = () => {
                 )}
               </TabsContent>
 
-              {/* Compartidos Tab */}
+              {/* Compartidos Tab (solo administrador) */}
+              {esAdministrador && (
               <TabsContent value="compartidos" active={activeTab} className="space-y-4">
                 <Card>
                   <div className="p-4 border-b bg-gray-50">
@@ -2423,6 +2432,7 @@ const MisArchivos = () => {
                   )}
                 </Card>
               </TabsContent>
+              )}
 
               {/* Recientes Tab */}
               <TabsContent value="recientes" active={activeTab} className="space-y-4">

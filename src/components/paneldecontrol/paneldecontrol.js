@@ -55,7 +55,7 @@ import {
   pick,
 } from '../../apis/adapters';
 import usuariosService from '../../apis/services/usuarios';
-import { rolesService } from '../../apis/services/catalogos';
+import { rolesService, nivelesAccesoService } from '../../apis/services/catalogos';
 import permisosService from '../../apis/services/permisos';
 import { panelService } from '../../apis/services/panel';
 import useApiMutation from '../../hooks/useApiMutation';
@@ -96,6 +96,90 @@ const USUARIO_FORM_VACIO = {
   rolId: '',
   nivelAccesoId: '',
   activo: true,
+  // Alta: por defecto el sistema genera la contraseña temporal.
+  contrasenaModo: 'automatica',
+  contrasena: '',
+  confirmacionContrasena: '',
+};
+
+/**
+ * Permisos granulares sobre archivos y carpetas que aceptan /api/Rol y
+ * /api/NivelesAcesso (9 booleanos opcionales). Los permisos efectivos de un
+ * usuario son la intersección de rol, nivel y compartición.
+ */
+const CAMPOS_PERMISO_ARCHIVO = [
+  { clave: 'canVer', etiqueta: 'Ver' },
+  { clave: 'canLeer', etiqueta: 'Leer' },
+  { clave: 'canDescargar', etiqueta: 'Descargar' },
+  { clave: 'canImprimir', etiqueta: 'Imprimir' },
+  { clave: 'canModificar', etiqueta: 'Modificar' },
+  { clave: 'canMover', etiqueta: 'Mover' },
+  { clave: 'canCopiar', etiqueta: 'Copiar' },
+  { clave: 'canEliminar', etiqueta: 'Eliminar' },
+  { clave: 'canCompartir', etiqueta: 'Compartir' },
+];
+
+// Mismos valores por defecto que aplica el servidor: todo en true salvo compartir.
+const PERMISOS_ARCHIVO_POR_DEFECTO = CAMPOS_PERMISO_ARCHIVO.reduce(
+  (acumulado, { clave }) => ({ ...acumulado, [clave]: clave !== 'canCompartir' }),
+  {}
+);
+
+/** Normaliza los 9 booleanos de un rol o nivel (DTO en camelCase o PascalCase). */
+const permisosArchivoDesde = (dto, porDefecto = PERMISOS_ARCHIVO_POR_DEFECTO) =>
+  CAMPOS_PERMISO_ARCHIVO.reduce((acumulado, { clave }) => {
+    const valor = pick(dto, clave, clave.charAt(0).toUpperCase() + clave.slice(1));
+    return {
+      ...acumulado,
+      [clave]: typeof valor === 'boolean' ? valor : porDefecto[clave],
+    };
+  }, {});
+
+/** Etiquetas de los permisos activos, en el orden del catálogo. */
+const etiquetasPermisosArchivo = (permisos = {}) =>
+  CAMPOS_PERMISO_ARCHIVO.filter(({ clave }) => Boolean(permisos?.[clave])).map(({ etiqueta }) => etiqueta);
+
+// Reglas de la contraseña manual (las mismas que valida el backend).
+const REQUISITOS_CONTRASENA = [
+  { prueba: (valor) => valor.length >= 10, texto: 'al menos 10 caracteres' },
+  { prueba: (valor) => /[A-Z]/.test(valor), texto: 'una mayúscula' },
+  { prueba: (valor) => /[a-z]/.test(valor), texto: 'una minúscula' },
+  { prueba: (valor) => /[0-9]/.test(valor), texto: 'un número' },
+  { prueba: (valor) => /[^A-Za-z0-9]/.test(valor), texto: 'un símbolo' },
+];
+
+/** Devuelve el mensaje de error de la contraseña manual, o null si es válida. */
+const validarContrasenaManual = (contrasena = '', confirmacion = '') => {
+  const faltantes = REQUISITOS_CONTRASENA.filter(({ prueba }) => !prueba(contrasena)).map(({ texto }) => texto);
+  if (faltantes.length > 0) {
+    return `La contraseña debe incluir ${faltantes.join(', ')}.`;
+  }
+  if (contrasena !== confirmacion) {
+    return 'La contraseña y su confirmación no coinciden.';
+  }
+  return null;
+};
+
+/** Chips compactos con los permisos de archivo activos ("Ver · Descargar · Imprimir"). */
+const ChipsPermisosArchivo = ({ permisos, vacio = 'Sin permisos de archivo' }) => {
+  const activos = etiquetasPermisosArchivo(permisos);
+
+  if (activos.length === 0) {
+    return <span className="text-xs text-gray-500">{vacio}</span>;
+  }
+
+  return (
+    <span className="inline-flex flex-wrap items-center gap-1">
+      {activos.map((etiqueta, indice) => (
+        <React.Fragment key={etiqueta}>
+          {indice > 0 && <span className="text-xs text-gray-400">·</span>}
+          <span className="inline-flex items-center rounded-full px-2 py-0.5 text-xs font-medium bg-emerald-50 text-emerald-700 border border-emerald-200">
+            {etiqueta}
+          </span>
+        </React.Fragment>
+      ))}
+    </span>
+  );
 };
 
 const ROL_FORM_VACIO = {
@@ -103,6 +187,7 @@ const ROL_FORM_VACIO = {
   nivelAccesoId: '',
   descripcion: '',
   activo: true,
+  permisos: { ...PERMISOS_ARCHIVO_POR_DEFECTO },
 };
 
 const ESTADO_FORM_VACIO = {
@@ -157,6 +242,9 @@ const estadoVisual = (valor) => ESTILOS_ESTADO[String(valor || '').toLowerCase()
 const esConfiguracionBooleana = (config) => String(config?.tipo || '').toLowerCase() === 'boolean';
 
 const esVerdadero = (valor) => String(valor).toLowerCase() === 'true' || String(valor) === '1';
+
+// El DTO de nivel llega sin adaptar: el id puede venir en camelCase o PascalCase.
+const idDeNivel = (nivel) => pick(nivel, 'id_Nivel', 'idNivel', 'id');
 
 /**
  * Permisos de un rol: cada tarjeta consulta su propio endpoint
@@ -290,6 +378,10 @@ const PanelControl = () => {
   const [modulosRolDialog, setModulosRolDialog] = useState({ open: false, rol: null });
   const [modulosRolForm, setModulosRolForm] = useState([]);
 
+  // Diálogo "Permisos" de un nivel de acceso (los niveles solo se listan aquí).
+  const [nivelDialog, setNivelDialog] = useState({ open: false, nivel: null });
+  const [nivelPermisosForm, setNivelPermisosForm] = useState(PERMISOS_ARCHIVO_POR_DEFECTO);
+
   // Diálogos del sistema
   const [estadoDialog, setEstadoDialog] = useState({ open: false, mode: 'crear', estado: null });
   const [estadoForm, setEstadoForm] = useState(ESTADO_FORM_VACIO);
@@ -357,7 +449,12 @@ const PanelControl = () => {
   const totalPaginas = Math.max(1, Number(usuariosData?.totalPaginas) || 1);
 
   const roles = useMemo(
-    () => (Array.isArray(rolesQuery.data) ? rolesQuery.data : []).map((dto) => adaptRol(dto)),
+    () =>
+      (Array.isArray(rolesQuery.data) ? rolesQuery.data : []).map((dto) => ({
+        ...adaptRol(dto),
+        // adaptRol no expone los 9 booleanos: se normalizan aparte para el diálogo.
+        permisosArchivo: permisosArchivoDesde(dto),
+      })),
     [rolesQuery.data]
   );
   const niveles = useMemo(
@@ -415,6 +512,8 @@ const PanelControl = () => {
   const crearUsuario = useApiMutation(
     async ({ form, permisoIds, modulos }) => {
       const modulosDeseados = Array.isArray(modulos) ? modulos : [];
+      // Contraseña: automática (el servidor la genera) o definida por el administrador.
+      const contrasenaManual = form.contrasenaModo === 'manual';
       const creado = await usuariosService.crear({
         nombreCompleto: form.nombreCompleto.trim(),
         correoElectronico: form.correoElectronico.trim(),
@@ -424,6 +523,8 @@ const PanelControl = () => {
         telefono: form.telefono?.trim() || null,
         activo: form.activo !== false,
         modulos: modulosDeseados,
+        generarContrasenaAutomatica: !contrasenaManual,
+        ...(contrasenaManual ? { contrasena: form.contrasena } : {}),
       });
 
       // El alta no acepta permisos en el cuerpo: se asignan uno a uno después.
@@ -505,6 +606,8 @@ const PanelControl = () => {
         nivelAccesoId: Number(form.nivelAccesoId),
         descripcion: form.descripcion.trim() || null,
         modulos: modulosDeseados,
+        // Los 9 permisos sobre archivos y carpetas (POST y PUT los aceptan).
+        ...permisosArchivoDesde(form.permisos),
       };
 
       let rolId = id;
@@ -530,6 +633,12 @@ const PanelControl = () => {
   const eliminarRol = useApiMutation((id) => rolesService.eliminar(id), {
     invalidate: [queryKeys.roles, queryKeys.permisos],
   });
+
+  // Permisos de archivo de un nivel de acceso: PUT /api/NivelesAcesso/{id}.
+  const guardarPermisosNivel = useApiMutation(
+    ({ id, permisos }) => nivelesAccesoService.actualizar(id, permisosArchivoDesde(permisos)),
+    { invalidate: [queryKeys.niveles] }
+  );
 
   const guardarEstado = useApiMutation(
     ({ id, payload }) =>
@@ -589,6 +698,10 @@ const PanelControl = () => {
       rolId: usuario.rolId ? String(usuario.rolId) : '',
       nivelAccesoId: usuario.nivelAccesoId ? String(usuario.nivelAccesoId) : '',
       activo: usuario.activo,
+      // La contraseña solo se define al crear: al editar se reinicia el bloque.
+      contrasenaModo: 'automatica',
+      contrasena: '',
+      confirmacionContrasena: '',
     });
   }, [userDialog]);
 
@@ -662,8 +775,15 @@ const PanelControl = () => {
       nivelAccesoId: rol.nivelAccesoId ? String(rol.nivelAccesoId) : '',
       descripcion: rol.descripcion,
       activo: rol.activo,
+      permisos: rol.permisosArchivo || permisosArchivoDesde(rol),
     });
   }, [roleDialog]);
+
+  // Permisos del nivel de acceso abierto en su diálogo (el DTO llega sin adaptar).
+  useEffect(() => {
+    if (!nivelDialog.open) return;
+    setNivelPermisosForm(permisosArchivoDesde(nivelDialog.nivel));
+  }, [nivelDialog]);
 
   useEffect(() => {
     if (roleDialog.open && roleDialog.mode === 'editar' && permisosRolActualQuery.data) {
@@ -716,6 +836,14 @@ const PanelControl = () => {
       marcado ? [...actuales, permisoId] : actuales.filter((id) => id !== permisoId)
     );
 
+  // Interruptor de un permiso de archivo dentro del formulario de rol.
+  const alternarPermisoArchivoRol = (clave, marcado) =>
+    setRoleForm((actual) => ({ ...actual, permisos: { ...actual.permisos, [clave]: marcado } }));
+
+  // Interruptor de un permiso de archivo dentro del diálogo de un nivel.
+  const alternarPermisoArchivoNivel = (clave, marcado) =>
+    setNivelPermisosForm((actual) => ({ ...actual, [clave]: marcado }));
+
   const abrirUsuario = (mode, usuario = null) => setUserDialog({ open: true, mode, usuario });
   const cerrarUsuario = () => setUserDialog({ open: false, mode: 'crear', usuario: null });
 
@@ -734,15 +862,26 @@ const PanelControl = () => {
   };
   const cerrarModulosRol = () => setModulosRolDialog({ open: false, rol: null });
 
+  // Diálogo "Permisos" de un nivel de acceso.
+  const abrirNivel = (nivel) => setNivelDialog({ open: true, nivel });
+  const cerrarNivel = () => setNivelDialog({ open: false, nivel: null });
+
   // Un administrador no puede quedar sin módulos propios (el backend lo rechaza).
   const esUsuarioActual = (usuarioId) =>
     Boolean(usuarioSesion?.idUsuario) && Number(usuarioSesion.idUsuario) === Number(usuarioId);
 
   const etiquetaNivel = (nivelId) => {
-    const nivel = niveles.find((item) => String(pick(item, 'id_Nivel', 'idNivel', 'id')) === String(nivelId));
+    const nivel = niveles.find((item) => String(idDeNivel(item)) === String(nivelId));
     if (!nivel) return 'Sin nivel';
     return `Nivel ${pick(nivel, 'numeroNivel')} - ${pick(nivel, 'nombre')}`;
   };
+
+  // Permisos de archivo que concede el nivel elegido en el formulario de usuario.
+  const nivelSeleccionado = niveles.find(
+    (nivel) => String(idDeNivel(nivel)) === String(userForm.nivelAccesoId)
+  );
+  const permisosNivelSeleccionado = nivelSeleccionado ? permisosArchivoDesde(nivelSeleccionado) : null;
+  const etiquetasNivelSeleccionado = etiquetasPermisosArchivo(permisosNivelSeleccionado || {});
 
   const nombresDeModulos = (claves = []) =>
     claves.map((clave) => nombresModulos.get(clave) || clave);
@@ -763,6 +902,16 @@ const PanelControl = () => {
     }
 
     if (userDialog.mode === 'crear') {
+      // Contraseña manual: se valida en cliente antes de enviar nada.
+      const contrasenaManual = userForm.contrasenaModo === 'manual';
+      if (contrasenaManual) {
+        const errorContrasena = validarContrasenaManual(userForm.contrasena, userForm.confirmacionContrasena);
+        if (errorContrasena) {
+          toast.error(errorContrasena);
+          return;
+        }
+      }
+
       // Datos para el resumen del alta: se capturan antes de cerrar el diálogo.
       const resumen = {
         nombreCompleto: userForm.nombreCompleto.trim(),
@@ -770,6 +919,7 @@ const PanelControl = () => {
         correoElectronico: userForm.correoElectronico.trim(),
         rol: roles.find((rol) => String(rol.id) === String(userForm.rolId))?.nombre || 'Sin rol',
         nivel: userForm.nivelAccesoId ? etiquetaNivel(userForm.nivelAccesoId) : 'Nivel del rol',
+        contrasenaManual,
       };
 
       crearUsuario.mutate(
@@ -835,6 +985,7 @@ const PanelControl = () => {
       nivel: etiquetaNivel(roleForm.nivelAccesoId),
       descripcion: roleForm.descripcion.trim(),
       totalPermisos: permisosRolSeleccionados.length,
+      permisosArchivo: { ...roleForm.permisos },
     };
 
     guardarRol.mutate(
@@ -906,6 +1057,26 @@ const PanelControl = () => {
           );
         },
         onError: (error) => toast.error(error.message || 'No se pudieron guardar los módulos del rol'),
+      }
+    );
+  };
+
+  const handleGuardarPermisosNivel = () => {
+    if (!nivelDialog.nivel) return;
+
+    guardarPermisosNivel.mutate(
+      { id: idDeNivel(nivelDialog.nivel), permisos: nivelPermisosForm },
+      {
+        onSuccess: () => {
+          cerrarNivel();
+          const activos = etiquetasPermisosArchivo(nivelPermisosForm);
+          toast.success(
+            activos.length > 0
+              ? `Permisos del nivel actualizados: ${activos.join(', ')}`
+              : 'Permisos del nivel actualizados: no otorga permisos de archivo'
+          );
+        },
+        onError: (error) => toast.error(error.message || 'No se pudieron guardar los permisos del nivel'),
       }
     );
   };
@@ -1170,6 +1341,35 @@ const PanelControl = () => {
       />
       <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
     </label>
+  );
+
+  // Sección "Permisos sobre archivos y carpetas": 9 interruptores (roles y niveles).
+  const SeccionPermisosArchivo = ({ idPrefijo, permisos, onCambiar, deshabilitado = false }) => (
+    <div className="space-y-2">
+      <Label className="flex items-center gap-2">
+        <Shield className="h-4 w-4 text-blue-600" />
+        Permisos sobre archivos y carpetas
+      </Label>
+      <p className="text-xs text-gray-500">
+        Lo que se conceda aquí se combina con los demás permisos: el usuario recibe la intersección de su rol, su
+        nivel de acceso y la compartición.
+      </p>
+      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2 p-4 border rounded-lg bg-gray-50">
+        {CAMPOS_PERMISO_ARCHIVO.map(({ clave, etiqueta }) => (
+          <div key={clave} className="flex items-center justify-between gap-2">
+            <Label htmlFor={`${idPrefijo}-${clave}`} className="text-sm cursor-pointer">
+              {etiqueta}
+            </Label>
+            <Switch
+              id={`${idPrefijo}-${clave}`}
+              checked={Boolean(permisos?.[clave])}
+              disabled={deshabilitado}
+              onChange={(evento) => onCambiar(clave, evento.target.checked)}
+            />
+          </div>
+        ))}
+      </div>
+    </div>
   );
 
   const Tabs = ({ children, value, onValueChange, className = "" }) => (
@@ -1819,11 +2019,92 @@ const PanelControl = () => {
                             </div>
                           </div>
                           <div className="mt-3">
+                            <Label className="text-sm font-medium text-gray-700">Permisos sobre archivos:</Label>
+                            <div className="flex flex-wrap gap-2 mt-2">
+                              <ChipsPermisosArchivo permisos={role.permisosArchivo} />
+                            </div>
+                          </div>
+                          <div className="mt-3">
                             <Label className="text-sm font-medium text-gray-700">Módulos del rol:</Label>
                             <div className="flex flex-wrap gap-2 mt-2">
                               <ChipsModulosRol rolId={role.id} />
                             </div>
                           </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card className="border-0 shadow-sm bg-white">
+                <CardHeader>
+                  <div>
+                    <CardTitle className="flex items-center gap-2">
+                      <KeyRound className="h-5 w-5" />
+                      Niveles de Acceso
+                    </CardTitle>
+                    <CardDescription>
+                      Cada nivel limita los permisos sobre archivos que pueden tener sus roles y usuarios
+                    </CardDescription>
+                  </div>
+                </CardHeader>
+                <CardContent>
+                  {nivelesQuery.isLoading ? (
+                    <div className="flex items-center gap-2 text-sm text-gray-600">
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      Cargando niveles...
+                    </div>
+                  ) : nivelesQuery.isError ? (
+                    <div className="flex items-center justify-between p-4 bg-red-50 border border-red-200 rounded-lg">
+                      <span className="text-sm text-red-700">
+                        {nivelesQuery.error?.message || 'No se pudieron cargar los niveles.'}
+                      </span>
+                      <Button variant="outline" onClick={() => nivelesQuery.refetch()}>
+                        Reintentar
+                      </Button>
+                    </div>
+                  ) : niveles.length === 0 ? (
+                    <p className="text-sm text-gray-500">No hay niveles de acceso configurados.</p>
+                  ) : (
+                    <div className="space-y-3">
+                      {niveles.map((nivel) => (
+                        <div
+                          key={idDeNivel(nivel)}
+                          className="flex items-center justify-between gap-3 p-4 border rounded-lg hover:bg-gray-50 transition-colors"
+                        >
+                          <div className="flex items-center gap-3">
+                            <div className="p-2 bg-blue-100 rounded-lg">
+                              <KeyRound className="h-4 w-4 text-blue-600" />
+                            </div>
+                            <div>
+                              <div className="flex flex-wrap items-center gap-2">
+                                <h3 className="font-semibold">
+                                  Nivel {pick(nivel, 'numeroNivel')} - {pick(nivel, 'nombre')}
+                                </h3>
+                                <Badge variant={pick(nivel, 'activo') === false ? 'secondary' : 'default'}>
+                                  {pick(nivel, 'activo') === false ? 'Inactivo' : 'Activo'}
+                                </Badge>
+                              </div>
+                              {pick(nivel, 'descripcion') && (
+                                <p className="text-xs text-gray-500">{pick(nivel, 'descripcion')}</p>
+                              )}
+                              <div className="flex flex-wrap items-center gap-2 mt-1">
+                                <span className="text-xs font-medium text-gray-600">Permisos:</span>
+                                <ChipsPermisosArchivo permisos={permisosArchivoDesde(nivel)} />
+                              </div>
+                            </div>
+                          </div>
+                          <Button
+                            variant="outline"
+                            className="h-9 px-3"
+                            title="Editar permisos del nivel"
+                            aria-label={`Editar permisos del nivel ${pick(nivel, 'nombre')}`}
+                            onClick={() => abrirNivel(nivel)}
+                          >
+                            <Shield className="h-4 w-4 mr-2" />
+                            Permisos
+                          </Button>
                         </div>
                       ))}
                     </div>
@@ -2185,8 +2466,86 @@ const PanelControl = () => {
                         </SelectContent>
                       </Select>
                     )}
+                    {userForm.nivelAccesoId && (
+                      <p className="text-xs text-gray-500">
+                        {etiquetasNivelSeleccionado.length > 0
+                          ? `Permite: ${etiquetasNivelSeleccionado.join(', ')}`
+                          : 'Este nivel no otorga permisos sobre archivos.'}
+                      </p>
+                    )}
                   </div>
                 </div>
+                {userDialog.mode === 'crear' && (
+                  <div className="space-y-2">
+                    <Label className="flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-blue-600" />
+                      Contraseña
+                    </Label>
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      {[
+                        { valor: 'automatica', titulo: 'Generar automáticamente', ayuda: 'El sistema crea una contraseña temporal segura.' },
+                        { valor: 'manual', titulo: 'Definir manualmente', ayuda: 'Tú eliges la contraseña inicial del usuario.' },
+                      ].map((opcion) => {
+                        const seleccionada = (userForm.contrasenaModo || 'automatica') === opcion.valor;
+                        return (
+                          <label
+                            key={opcion.valor}
+                            htmlFor={`contrasenaModo-${opcion.valor}`}
+                            className={`flex items-start gap-2 p-3 border rounded-lg cursor-pointer transition-colors ${
+                              seleccionada ? 'border-blue-500 bg-blue-50' : 'border-gray-300 bg-white hover:bg-gray-50'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              id={`contrasenaModo-${opcion.valor}`}
+                              name="contrasenaModo"
+                              className="mt-1"
+                              value={opcion.valor}
+                              checked={seleccionada}
+                              disabled={guardandoUsuario}
+                              onChange={() => setCampoUsuario('contrasenaModo', opcion.valor)}
+                            />
+                            <span>
+                              <span className="block text-sm font-medium">{opcion.titulo}</span>
+                              <span className="block text-xs text-gray-500">{opcion.ayuda}</span>
+                            </span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {userForm.contrasenaModo === 'manual' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                        <div className="space-y-2">
+                          <Label htmlFor="contrasenaUsuario">Contraseña</Label>
+                          <Input
+                            id="contrasenaUsuario"
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder="Mínimo 10 caracteres"
+                            value={userForm.contrasena}
+                            onChange={(e) => setCampoUsuario('contrasena', e.target.value)}
+                            disabled={guardandoUsuario}
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="confirmacionContrasena">Confirmar contraseña</Label>
+                          <Input
+                            id="confirmacionContrasena"
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder="Repite la contraseña"
+                            value={userForm.confirmacionContrasena}
+                            onChange={(e) => setCampoUsuario('confirmacionContrasena', e.target.value)}
+                            disabled={guardandoUsuario}
+                          />
+                        </div>
+                        <p className="text-xs text-gray-500 sm:col-span-2">
+                          Debe incluir al menos 10 caracteres, una mayúscula, una minúscula, un número y un símbolo.
+                        </p>
+                      </div>
+                    )}
+                  </div>
+                )}
                 <div className="space-y-2">
                   <Label>Permisos del Usuario</Label>
                   <div className="max-h-48 overflow-y-auto p-4 border rounded-lg bg-gray-50">
@@ -2347,7 +2706,9 @@ const PanelControl = () => {
                 <div>
                   <p className="text-xs text-gray-500 mb-1 flex items-center gap-1">
                     <KeyRound className="h-3.5 w-3.5" />
-                    Contraseña temporal
+                    {usuarioCreado?.contrasenaManual
+                      ? 'Contraseña definida por ti'
+                      : 'Contraseña generada por el sistema'}
                   </p>
                   <div className="flex items-center justify-between gap-3 p-4 bg-gray-50 border rounded-lg">
                     <code className="text-lg font-mono break-all">{usuarioCreado?.contrasena}</code>
@@ -2467,6 +2828,12 @@ const PanelControl = () => {
                     )}
                   </div>
                 </div>
+                <SeccionPermisosArchivo
+                  idPrefijo="rol-permiso-archivo"
+                  permisos={roleForm.permisos}
+                  onCambiar={alternarPermisoArchivoRol}
+                  deshabilitado={guardarRol.isPending}
+                />
                 <SelectorModulos
                   titulo="Módulos del Rol"
                   ayuda="Los usuarios de este rol heredarán estos módulos (salvo que tengan módulos propios)."
@@ -2540,6 +2907,10 @@ const PanelControl = () => {
                     <p className="text-xs text-gray-500">Permisos de recurso</p>
                     <p className="text-sm font-medium">{rolCreado?.totalPermisos ?? 0} permiso(s)</p>
                   </div>
+                </div>
+                <div className="p-3 bg-gray-50 border rounded-lg">
+                  <p className="text-xs text-gray-500 mb-2">Permisos sobre archivos</p>
+                  <ChipsPermisosArchivo permisos={rolCreado?.permisosArchivo} vacio="Sin permisos sobre archivos" />
                 </div>
                 <div className="p-3 bg-gray-50 border rounded-lg">
                   <p className="text-xs text-gray-500 mb-2">Módulos del rol</p>
@@ -2653,6 +3024,38 @@ const PanelControl = () => {
                   disabled={guardarModulosRol.isPending || modulosRolDialogQuery.isLoading}
                 >
                   {guardarModulosRol.isPending ? 'Guardando…' : 'Guardar módulos'}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* Permisos sobre archivos de un nivel de acceso (PUT /api/NivelesAcesso/{id}) */}
+          <Dialog open={nivelDialog.open} onOpenChange={(abierto) => { if (!abierto) cerrarNivel(); }}>
+            <DialogContent className="max-w-2xl">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <KeyRound className="h-5 w-5 text-blue-600" />
+                  Permisos del nivel {nivelDialog.nivel ? pick(nivelDialog.nivel, 'numeroNivel') : ''}
+                  {nivelDialog.nivel ? ` - ${pick(nivelDialog.nivel, 'nombre') || ''}` : ''}
+                </DialogTitle>
+                <DialogDescription>
+                  Estos permisos limitan lo que los roles de este nivel pueden conceder sobre archivos y carpetas.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="py-2">
+                <SeccionPermisosArchivo
+                  idPrefijo="nivel-permiso-archivo"
+                  permisos={nivelPermisosForm}
+                  onCambiar={alternarPermisoArchivoNivel}
+                  deshabilitado={guardarPermisosNivel.isPending}
+                />
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={cerrarNivel} disabled={guardarPermisosNivel.isPending}>
+                  Cancelar
+                </Button>
+                <Button onClick={handleGuardarPermisosNivel} disabled={guardarPermisosNivel.isPending}>
+                  {guardarPermisosNivel.isPending ? 'Guardando…' : 'Guardar permisos'}
                 </Button>
               </DialogFooter>
             </DialogContent>

@@ -1321,6 +1321,16 @@ const BancaPrimerPiso = () => {
                           <h3 className="text-sm font-medium text-gray-900 mb-1 truncate w-full">
                             {carpeta.nombre}
                           </h3>
+                          {carpeta.esPropietario === false && (
+                            <span
+                              className="inline-flex items-center gap-1 rounded-full bg-amber-50 px-2 py-0.5 text-[10px] font-medium text-amber-700 mt-1 max-w-full truncate"
+                              title={`Compartida desde ${carpeta.moduloOrigen === 'tramites_notariales' ? 'Trámites Notariales' : 'otro módulo'} con permisos: ${(carpeta.permisos || []).join(', ') || 'ver'}`}
+                            >
+                              <Share2 className="h-3 w-3 shrink-0" />
+                              Compartida · {(carpeta.permisos || []).slice(0, 3).join(', ') || 'ver'}
+                              {(carpeta.permisos || []).length > 3 ? '…' : ''}
+                            </span>
+                          )}
                           <p className="text-xs text-gray-500">{carpeta.totalArchivos || 0} docs</p>
                           <p className="text-xs text-gray-400 mt-1">{carpeta.fechaActualizacion}</p>
                         </div>

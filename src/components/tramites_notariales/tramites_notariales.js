@@ -104,7 +104,68 @@ const CLAVES_DOCUMENTOS = [
 const CLAVES_CARPETAS = [queryKeys.arbolCarpetas, queryKeys.archivos({})];
 const CLAVES_COMPARTICIONES = [queryKeys.enviadas];
 
-const PERMISOS_VACIOS = { canView: false, canEdit: false, canDelete: false, canPrint: false };
+const PERMISOS_VACIOS = {
+  canView: false,
+  canRead: false,
+  canDownload: false,
+  canPrint: false,
+  canEdit: false,
+  canMove: false,
+  canCopy: false,
+  canDelete: false,
+  canShare: false,
+};
+
+/** Permisos que se pueden otorgar al compartir una carpeta desde Trámites Notariales. */
+const TOGGLES_PERMISOS = [
+  { clave: 'canView', etiqueta: 'Ver', Icono: Eye, color: 'blue' },
+  { clave: 'canRead', etiqueta: 'Leer', Icono: FileText, color: 'cyan' },
+  { clave: 'canDownload', etiqueta: 'Descargar', Icono: Download, color: 'teal' },
+  { clave: 'canPrint', etiqueta: 'Imprimir', Icono: Printer, color: 'purple' },
+  { clave: 'canEdit', etiqueta: 'Modificar', Icono: Edit, color: 'green' },
+  { clave: 'canMove', etiqueta: 'Mover', Icono: Move, color: 'orange' },
+  { clave: 'canCopy', etiqueta: 'Copiar', Icono: Copy, color: 'amber' },
+  { clave: 'canDelete', etiqueta: 'Eliminar', Icono: Trash2, color: 'red' },
+  { clave: 'canShare', etiqueta: 'Compartir', Icono: Share2, color: 'indigo' },
+];
+
+const COLOR_ICONO = {
+  blue: 'text-blue-500', cyan: 'text-cyan-500', teal: 'text-teal-500',
+  purple: 'text-purple-500', green: 'text-green-500', orange: 'text-orange-500',
+  amber: 'text-amber-500', red: 'text-red-500', indigo: 'text-indigo-500',
+};
+
+const COLOR_TOGGLE = {
+  blue: 'peer-checked:bg-blue-600 peer-focus:ring-blue-300',
+  cyan: 'peer-checked:bg-cyan-600 peer-focus:ring-cyan-300',
+  teal: 'peer-checked:bg-teal-600 peer-focus:ring-teal-300',
+  purple: 'peer-checked:bg-purple-600 peer-focus:ring-purple-300',
+  green: 'peer-checked:bg-green-600 peer-focus:ring-green-300',
+  orange: 'peer-checked:bg-orange-600 peer-focus:ring-orange-300',
+  amber: 'peer-checked:bg-amber-600 peer-focus:ring-amber-300',
+  red: 'peer-checked:bg-red-600 peer-focus:ring-red-300',
+  indigo: 'peer-checked:bg-indigo-600 peer-focus:ring-indigo-300',
+};
+
+/** Traduce los toggles de la interfaz a los flags granulares que espera la API. */
+const flagsDesdePermisos = (permisos = PERMISOS_VACIOS) => {
+  const ver = Boolean(permisos.canView || permisos.canRead || permisos.canDownload || permisos.canPrint);
+  const leer = Boolean(permisos.canRead || permisos.canDownload || permisos.canPrint || permisos.canEdit);
+  return {
+    ver,
+    leer,
+    descargar: Boolean(permisos.canDownload),
+    imprimir: Boolean(permisos.canPrint),
+    modificar: Boolean(permisos.canEdit),
+    mover: Boolean(permisos.canMove),
+    copiar: Boolean(permisos.canCopy),
+    eliminar: Boolean(permisos.canDelete),
+    compartir: Boolean(permisos.canShare),
+  };
+};
+
+/** Compara dos juegos de permisos para saber si cambiaron. */
+const mismosPermisos = (a, b) => JSON.stringify(flagsDesdePermisos(a)) === JSON.stringify(flagsDesdePermisos(b));
 
 // Icono y color de la tarjeta de cada requisito (solo presentación).
 const ICONO_REQUISITO = [
@@ -249,11 +310,12 @@ const contarDocumentos = (carpetas) =>
 /** Nivel de compartición que corresponde a los cuatro interruptores de la pantalla. */
 const permisoDesdeFlags = (permisos) => {
   if (!permisos) return null;
-  if (permisos.canDelete) return 'compartir';
-  if (permisos.canEdit) return 'editar';
-  if (permisos.canPrint) return 'leer';
-  if (permisos.canView) return 'ver';
-  return null;
+  const f = flagsDesdePermisos(permisos);
+  if (!f.ver && !f.leer) return null;
+  if (f.compartir) return 'compartir';
+  if (f.modificar || f.eliminar || f.mover) return 'editar';
+  if (f.leer) return 'leer';
+  return 'ver';
 };
 
 /** Sube el archivo a la carpeta y crea o actualiza el DocumentoTramite del requisito. */
@@ -710,9 +772,14 @@ const TramitesNotariales = () => {
         mapa[c.recursoId][c.usuarioDestinoId] = {
           comparticionId: c.id,
           canView: Boolean(c.canVer),
+          canRead: Boolean(c.canLeer ?? c.canVer),
+          canDownload: Boolean(c.canDescargar ?? c.canLeer),
+          canPrint: Boolean(c.canImprimir ?? c.canLeer),
           canEdit: Boolean(c.canModificar),
+          canMove: Boolean(c.canMover ?? c.canModificar),
+          canCopy: Boolean(c.canCopiar ?? c.canLeer),
           canDelete: Boolean(c.canEliminar),
-          canPrint: Boolean(c.canImprimir),
+          canShare: Boolean(c.canCompartir),
         };
       });
     return mapa;
@@ -840,7 +907,7 @@ const TramitesNotariales = () => {
     invalidate: CLAVES_COMPARTICIONES,
   });
   const actualizarComparticion = useApiMutation(
-    ({ id, permiso }) => comparticionesService.actualizar(id, { permiso }),
+    ({ id, permiso, ...flags }) => comparticionesService.actualizar(id, { permiso, ...flags }),
     { invalidate: CLAVES_COMPARTICIONES }
   );
   const revocarComparticion = useApiMutation((id) => comparticionesService.revocar(id), {
@@ -1226,6 +1293,7 @@ const TramitesNotariales = () => {
         recursoId: selectedFolderForPermissions.id,
         usuarioDestinoId: newUserData.usuarioId,
         permiso: nivel,
+        ...flagsDesdePermisos(newUserData.permissions),
       },
       {
         onSuccess: () => {
@@ -1257,15 +1325,14 @@ const TramitesNotariales = () => {
       const borrador = permisosBorrador[user.id] || PERMISOS_VACIOS;
       const actual = folderPermissions[carpetaId]?.[user.id];
       const nivel = permisoDesdeFlags(borrador);
-      const nivelActual = permisoDesdeFlags(actual);
-      if (nivel === nivelActual) return;
+      if (actual && mismosPermisos(borrador, actual)) return;
 
       if (!nivel && actual?.comparticionId) {
         cambios.push({ tipo: 'revocar', id: actual.comparticionId });
       } else if (nivel && actual?.comparticionId) {
-        cambios.push({ tipo: 'actualizar', id: actual.comparticionId, permiso: nivel });
+        cambios.push({ tipo: 'actualizar', id: actual.comparticionId, permiso: nivel, flags: flagsDesdePermisos(borrador) });
       } else if (nivel) {
-        cambios.push({ tipo: 'crear', usuarioId: user.id, permiso: nivel });
+        cambios.push({ tipo: 'crear', usuarioId: user.id, permiso: nivel, flags: flagsDesdePermisos(borrador) });
       }
     });
 
@@ -1283,7 +1350,7 @@ const TramitesNotariales = () => {
       if (cambio.tipo === 'revocar') {
         revocarComparticion.mutate(cambio.id, opciones);
       } else if (cambio.tipo === 'actualizar') {
-        actualizarComparticion.mutate({ id: cambio.id, permiso: cambio.permiso }, opciones);
+        actualizarComparticion.mutate({ id: cambio.id, permiso: cambio.permiso, ...cambio.flags }, opciones);
       } else {
         compartirCarpeta.mutate(
           {
@@ -1291,6 +1358,7 @@ const TramitesNotariales = () => {
             recursoId: carpetaId,
             usuarioDestinoId: cambio.usuarioId,
             permiso: cambio.permiso,
+            ...cambio.flags,
           },
           opciones
         );
@@ -2180,75 +2248,25 @@ const TramitesNotariales = () => {
                       </div>
                     </div>
 
-                    {/* Permisos */}
-                    <div className="grid grid-cols-2 md:grid-cols-4 gap-4">
-                      {/* Ver */}
-                      <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                        <div className="flex items-center gap-2">
-                          <Eye className="h-4 w-4 text-blue-500" />
-                          <span className="text-sm font-medium">Ver</span>
+                    {/* Permisos granulares: lo que puede hacer cada usuario con esta carpeta */}
+                    <div className="grid grid-cols-2 md:grid-cols-3 xl:grid-cols-5 gap-3">
+                      {TOGGLES_PERMISOS.map(({ clave, etiqueta, Icono, color }) => (
+                        <div key={clave} className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
+                          <div className="flex items-center gap-2">
+                            <Icono className={`h-4 w-4 ${COLOR_ICONO[color]}`} />
+                            <span className="text-sm font-medium">{etiqueta}</span>
+                          </div>
+                          <label className="relative inline-flex items-center cursor-pointer">
+                            <input
+                              type="checkbox"
+                              checked={Boolean(permissions[clave])}
+                              onChange={(e) => updatePermission(user.id, clave, e.target.checked)}
+                              className="sr-only peer"
+                            />
+                            <div className={`w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all ${COLOR_TOGGLE[color]}`}></div>
+                          </label>
                         </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={permissions.canView}
-                            onChange={(e) => updatePermission(user.id, 'canView', e.target.checked)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                        </label>
-                      </div>
-
-                      {/* Modificar */}
-                      <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                        <div className="flex items-center gap-2">
-                          <Edit className="h-4 w-4 text-green-500" />
-                          <span className="text-sm font-medium">Modificar</span>
-                        </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={permissions.canEdit}
-                            onChange={(e) => updatePermission(user.id, 'canEdit', e.target.checked)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-600"></div>
-                        </label>
-                      </div>
-
-                      {/* Eliminar */}
-                      <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                        <div className="flex items-center gap-2">
-                          <Trash2 className="h-4 w-4 text-red-500" />
-                          <span className="text-sm font-medium">Eliminar</span>
-                        </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={permissions.canDelete}
-                            onChange={(e) => updatePermission(user.id, 'canDelete', e.target.checked)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-red-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-red-600"></div>
-                        </label>
-                      </div>
-
-                      {/* Imprimir */}
-                      <div className="flex items-center justify-between p-3 bg-gray-50 rounded-lg">
-                        <div className="flex items-center gap-2">
-                          <Printer className="h-4 w-4 text-purple-500" />
-                          <span className="text-sm font-medium">Imprimir</span>
-                        </div>
-                        <label className="relative inline-flex items-center cursor-pointer">
-                          <input
-                            type="checkbox"
-                            checked={permissions.canPrint}
-                            onChange={(e) => updatePermission(user.id, 'canPrint', e.target.checked)}
-                            className="sr-only peer"
-                          />
-                          <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
-                        </label>
-                      </div>
+                      ))}
                     </div>
                   </div>
                 );
