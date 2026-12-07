@@ -71,6 +71,8 @@ const Header = () => {
 
   useEffect(() => {
     document.documentElement.classList.toggle('dark', isDarkMode);
+    document.documentElement.style.backgroundColor = isDarkMode ? '#000000' : '';
+    document.documentElement.style.colorScheme = isDarkMode ? 'dark' : '';
     try {
       localStorage.setItem('findrive-tema', isDarkMode ? 'oscuro' : 'claro');
     } catch {

@@ -30,6 +30,8 @@
       try {
         if (localStorage.getItem('findrive-tema') === 'oscuro') {
           document.documentElement.classList.add('dark');
+          document.documentElement.style.backgroundColor = '#000000';
+          document.documentElement.style.colorScheme = 'dark';
         }
       } catch (e) {}
     </script>

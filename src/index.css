@@ -57,36 +57,39 @@
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
-   Modo oscuro con contraste
+   Modo oscuro negro (estilo OLED)
    Se activa agregando la clase `dark` al <html> (ver components/head/head.js).
-   Los colores se ajustan por utilidad para que todas las pantallas —que usan
-   clases de Tailwind directamente— queden legibles sin reescribir cada una.
+   Fondo negro puro y grises neutros para que el contraste sea alto; los acentos
+   (azul, verde, rojo, morado) se conservan aclarados para seguir resaltando.
    ═══════════════════════════════════════════════════════════════════════════ */
 html.dark body {
-  background-color: #0b1220;
-  color: #e5e7eb;
+  background-color: #000000;
+  color: #f5f5f5;
 }
 
-html.dark .bg-white { background-color: #111a2c !important; }
-html.dark .bg-gray-50 { background-color: #0f172a !important; }
-html.dark .bg-gray-100 { background-color: #1b2740 !important; }
-html.dark .bg-gray-200 { background-color: #26334d !important; }
+html.dark .bg-white { background-color: #0d0d0d !important; }
+html.dark .bg-gray-50 { background-color: #000000 !important; }
+html.dark .bg-gray-100 { background-color: #171717 !important; }
+html.dark .bg-gray-200 { background-color: #262626 !important; }
+html.dark .bg-slate-900,
+html.dark .bg-gray-900 { background-color: #050505 !important; }
+html.dark .bg-gray-800 { background-color: #141414 !important; }
 
-html.dark .border-gray-100 { border-color: #1f2b42 !important; }
-html.dark .border-gray-200 { border-color: #24324a !important; }
-html.dark .border-gray-300 { border-color: #2f3f5c !important; }
+html.dark .border-gray-100 { border-color: #1f1f1f !important; }
+html.dark .border-gray-200 { border-color: #262626 !important; }
+html.dark .border-gray-300 { border-color: #3a3a3a !important; }
 
 html.dark .text-gray-900,
-html.dark .text-gray-800 { color: #f3f6fb !important; }
-html.dark .text-gray-700 { color: #dbe3ef !important; }
-html.dark .text-gray-600 { color: #b9c5d8 !important; }
-html.dark .text-gray-500 { color: #96a4bb !important; }
-html.dark .text-gray-400 { color: #7f8da5 !important; }
+html.dark .text-gray-800 { color: #fafafa !important; }
+html.dark .text-gray-700 { color: #e8e8e8 !important; }
+html.dark .text-gray-600 { color: #c4c4c4 !important; }
+html.dark .text-gray-500 { color: #a3a3a3 !important; }
+html.dark .text-gray-400 { color: #808080 !important; }
 
-html.dark .bg-blue-50 { background-color: #16233c !important; }
-html.dark .bg-blue-100 { background-color: #1e3a63 !important; }
-html.dark .text-blue-800 { color: #c3dbff !important; }
-html.dark .text-blue-700 { color: #9cc4ff !important; }
+html.dark .bg-blue-50 { background-color: #121212 !important; }
+html.dark .bg-blue-100 { background-color: #1a1a1a !important; }
+html.dark .text-blue-800 { color: #bfdbfe !important; }
+html.dark .text-blue-700 { color: #93c5fd !important; }
 html.dark .text-blue-600 { color: #7db4ff !important; }
 html.dark .text-green-600 { color: #5ee08a !important; }
 html.dark .text-red-600 { color: #ff8b8b !important; }
@@ -96,44 +99,44 @@ html.dark .text-orange-600 { color: #ffb072 !important; }
 html.dark input,
 html.dark select,
 html.dark textarea {
-  background-color: #0f172a !important;
-  color: #e9eef7 !important;
-  border-color: #33445f !important;
+  background-color: #0a0a0a !important;
+  color: #f5f5f5 !important;
+  border-color: #333333 !important;
 }
 html.dark input::placeholder,
-html.dark textarea::placeholder { color: #8593ab !important; }
+html.dark textarea::placeholder { color: #8a8a8a !important; }
 
-html.dark .hover\:bg-gray-50:hover { background-color: #17233a !important; }
-html.dark .hover\:bg-gray-100:hover { background-color: #1e2b45 !important; }
-html.dark .hover\:bg-blue-50:hover { background-color: #1b2f4d !important; }
-html.dark .hover\:bg-red-50:hover { background-color: #3a1f26 !important; }
+html.dark .hover\:bg-gray-50:hover { background-color: #121212 !important; }
+html.dark .hover\:bg-gray-100:hover { background-color: #1a1a1a !important; }
+html.dark .hover\:bg-blue-50:hover { background-color: #16181c !important; }
+html.dark .hover\:bg-red-50:hover { background-color: #2a1414 !important; }
 
 html.dark .divide-gray-100 > :not([hidden]) ~ :not([hidden]),
-html.dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]) { border-color: #223049 !important; }
+html.dark .divide-gray-200 > :not([hidden]) ~ :not([hidden]) { border-color: #262626 !important; }
 
-html.dark .shadow-sm { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.55) !important; }
-html.dark .shadow-lg { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.6) !important; }
+html.dark .shadow-sm { box-shadow: 0 1px 2px rgba(0, 0, 0, 0.85) !important; }
+html.dark .shadow-lg { box-shadow: 0 10px 30px rgba(0, 0, 0, 0.9) !important; }
 
 html.dark aside,
 html.dark header {
-  background-color: #0b1220 !important;
-  border-color: #1f2b42 !important;
+  background-color: #000000 !important;
+  border-color: #1f1f1f !important;
 }
 
-html.dark table thead { background-color: #16223a !important; }
-html.dark table tbody tr:hover { background-color: #16223a !important; }
+html.dark table thead { background-color: #0f0f0f !important; }
+html.dark table tbody tr:hover { background-color: #141414 !important; }
 
-html.dark .bg-black.bg-opacity-50 { background-color: rgba(3, 7, 18, 0.75) !important; }
+html.dark .bg-black.bg-opacity-50 { background-color: rgba(0, 0, 0, 0.82) !important; }
 
 /* Encabezados translúcidos (bg-white/95, bg-white/80...) */
-html.dark [class*="bg-white/"] { background-color: rgba(15, 23, 42, 0.95) !important; }
+html.dark [class*="bg-white/"] { background-color: rgba(0, 0, 0, 0.92) !important; }
 
 /* Fondos translúcidos de avisos (bg-blue-50/60, bg-gray-50/80...) */
-html.dark [class*="bg-blue-50/"] { background-color: rgba(30, 58, 99, 0.55) !important; }
-html.dark [class*="bg-green-50/"] { background-color: rgba(22, 78, 58, 0.55) !important; }
-html.dark [class*="bg-purple-50/"] { background-color: rgba(59, 36, 99, 0.55) !important; }
-html.dark [class*="bg-gray-50/"] { background-color: rgba(15, 23, 42, 0.85) !important; }
-html.dark [class*="bg-gray-100/"] { background-color: rgba(27, 39, 64, 0.85) !important; }
+html.dark [class*="bg-blue-50/"] { background-color: rgba(60, 90, 130, 0.35) !important; }
+html.dark [class*="bg-green-50/"] { background-color: rgba(40, 110, 70, 0.32) !important; }
+html.dark [class*="bg-purple-50/"] { background-color: rgba(90, 60, 140, 0.32) !important; }
+html.dark [class*="bg-gray-50/"] { background-color: rgba(0, 0, 0, 0.85) !important; }
+html.dark [class*="bg-gray-100/"] { background-color: rgba(23, 23, 23, 0.85) !important; }
 
 /* Tarjetas y avisos con fondo pastel (bg-*-50 / bg-*-100) */
 html.dark .bg-green-50,
@@ -152,7 +155,7 @@ html.dark .bg-orange-50,
 html.dark .bg-amber-50,
 html.dark .bg-yellow-50,
 html.dark .bg-lime-50,
-html.dark .bg-slate-50 { background-color: #152238 !important; }
+html.dark .bg-slate-50 { background-color: #121212 !important; }
 
 html.dark .bg-green-100,
 html.dark .bg-blue-100,
@@ -162,9 +165,9 @@ html.dark .bg-red-100,
 html.dark .bg-yellow-100,
 html.dark .bg-cyan-100,
 html.dark .bg-indigo-100,
-html.dark .bg-emerald-100 { background-color: #1b2a44 !important; }
+html.dark .bg-emerald-100 { background-color: #1a1a1a !important; }
 
-/* Texto de esos avisos, legible sobre el fondo oscuro */
+/* Texto de esos avisos, legible sobre el fondo negro */
 html.dark .text-green-900,
 html.dark .text-green-800,
 html.dark .text-green-700,
@@ -191,7 +194,7 @@ html.dark .text-cyan-700,
 html.dark .text-sky-800,
 html.dark .text-sky-700 { color: #a5f3fc !important; }
 
-/* Títulos con degradado recortado (bg-clip-text): se aclaran para el fondo oscuro */
+/* Títulos con degradado recortado (bg-clip-text): se aclaran para el fondo negro */
 html.dark .bg-clip-text {
   background-image: linear-gradient(to right, #7cc4ff, #67e8f9) !important;
 }
@@ -200,7 +203,7 @@ html.dark [class*="from-blue-50"],
 html.dark [class*="from-green-50"],
 html.dark [class*="from-purple-50"] {
   background-image: none !important;
-  background-color: #111a2c !important;
+  background-color: #0d0d0d !important;
 }
 
 body,
