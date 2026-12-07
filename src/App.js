@@ -18,7 +18,7 @@ import { queryClient } from './query/queryClient';
  */
 function App() {
   return (
-    <BrowserRouter>
+    <BrowserRouter basename={process.env.PUBLIC_URL || '/'}>
       <QueryClientProvider client={queryClient}>
         <SessionProvider>
           <Navigation />

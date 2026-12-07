@@ -9,8 +9,19 @@
  */
 const limpiarUrl = (valor) => (valor || '').trim().replace(/\/+$/, '');
 
+/**
+ * En sitios publicados (GitHub Pages, IIS, Azure) la dirección de la API se puede
+ * cambiar sin recompilar editando public/config.js:
+ *   window.__FINDRIVE_CONFIG__ = { apiUrl: 'https://api.midominio.com' };
+ * Si no existe, se usa REACT_APP_API_URL del build y, al final, localhost.
+ */
+const configuracionRuntime =
+  typeof window !== 'undefined' ? window.__FINDRIVE_CONFIG__ || {} : {};
+
 export const API_BASE_URL = limpiarUrl(
-  process.env.REACT_APP_API_URL || 'http://localhost:5082'
+  configuracionRuntime.apiUrl ||
+    process.env.REACT_APP_API_URL ||
+    'http://localhost:5082'
 );
 
 /** Tiempo máximo de espera por petición (ms). Las subidas usan uno mayor. */
