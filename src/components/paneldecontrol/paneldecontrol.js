@@ -344,6 +344,310 @@ const confirmarModulosRol = async (rolId, deseados = []) => {
   }
 };
 
+// Componentes UI del panel: se definen fuera del componente para que React no los
+// recree en cada render (si cambian de identidad, los campos de texto pierden el foco).
+const Card = ({ children, className = "" }) => (
+  <div className={`bg-white rounded-lg border shadow-sm ${className}`}>
+    {children}
+  </div>
+);
+
+const CardHeader = ({ children }) => (
+  <div className="p-6 pb-4">
+    {children}
+  </div>
+);
+
+const CardContent = ({ children, className = "" }) => (
+  <div className={`p-6 pt-0 ${className}`}>
+    {children}
+  </div>
+);
+
+const CardTitle = ({ children, className = "" }) => (
+  <h3 className={`text-lg font-semibold leading-none tracking-tight ${className}`}>
+    {children}
+  </h3>
+);
+
+const CardDescription = ({ children }) => (
+  <p className="text-sm text-gray-600 mt-1">
+    {children}
+  </p>
+);
+
+const Button = ({ children, className = "", variant = "default", size = "default", onClick, ...props }) => {
+  const baseClasses = "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none ring-offset-background";
+
+  const variants = {
+    default: "bg-blue-600 text-white hover:bg-blue-700",
+    ghost: "hover:bg-gray-100 hover:text-gray-900",
+    outline: "border border-gray-300 bg-white hover:bg-gray-50",
+  };
+
+  const sizes = {
+    default: "h-10 py-2 px-4",
+    icon: "h-10 w-10",
+  };
+
+  return (
+    <button
+      className={`${baseClasses} ${variants[variant]} ${sizes[size]} ${className}`}
+      onClick={onClick}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+};
+
+const Badge = ({ children, variant = "default", className = "" }) => {
+  const variants = {
+    default: "bg-blue-100 text-blue-800",
+    secondary: "bg-gray-100 text-gray-800",
+    outline: "border border-gray-300 text-gray-700",
+  };
+
+  return (
+    <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${variants[variant]} ${className}`}>
+      {children}
+    </span>
+  );
+};
+
+const Input = ({ className = "", ...props }) => (
+  <input
+    className={`flex h-10 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+    {...props}
+  />
+);
+
+const Label = ({ children, htmlFor, className = "" }) => (
+  <label
+    htmlFor={htmlFor}
+    className={`text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 ${className}`}
+  >
+    {children}
+  </label>
+);
+
+const Textarea = ({ className = "", ...props }) => (
+  <textarea
+    className={`flex min-h-[80px] w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white placeholder:text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+    {...props}
+  />
+);
+
+const Switch = ({ id, defaultChecked = false, checked, ...props }) => (
+  <label className="relative inline-flex items-center cursor-pointer">
+    <input
+      type="checkbox"
+      id={id}
+      className="sr-only peer"
+      {...(checked === undefined ? { defaultChecked } : { checked })}
+      {...props}
+    />
+    <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
+  </label>
+);
+
+// Sección "Permisos sobre archivos y carpetas": 9 interruptores (roles y niveles).
+const SeccionPermisosArchivo = ({ idPrefijo, permisos, onCambiar, deshabilitado = false }) => (
+  <div className="space-y-2">
+    <Label className="flex items-center gap-2">
+      <Shield className="h-4 w-4 text-blue-600" />
+      Permisos sobre archivos y carpetas
+    </Label>
+    <p className="text-xs text-gray-500">
+      Lo que se conceda aquí se combina con los demás permisos: el usuario recibe la intersección de su rol, su
+      nivel de acceso y la compartición.
+    </p>
+    <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2 p-4 border rounded-lg bg-gray-50">
+      {CAMPOS_PERMISO_ARCHIVO.map(({ clave, etiqueta }) => (
+        <div key={clave} className="flex items-center justify-between gap-2">
+          <Label htmlFor={`${idPrefijo}-${clave}`} className="text-sm cursor-pointer">
+            {etiqueta}
+          </Label>
+          <Switch
+            id={`${idPrefijo}-${clave}`}
+            checked={Boolean(permisos?.[clave])}
+            disabled={deshabilitado}
+            onChange={(evento) => onCambiar(clave, evento.target.checked)}
+          />
+        </div>
+      ))}
+    </div>
+  </div>
+);
+
+const TabsContext = React.createContext({ value: '', onChange: () => {} });
+
+const Tabs = ({ children, value, onValueChange, className = "" }) => (
+  <TabsContext.Provider value={{ value, onChange: onValueChange }}>
+    <div className={className}>{children}</div>
+  </TabsContext.Provider>
+);
+
+const TabsList = ({ children, className = "" }) => (
+  <div className={`inline-flex h-10 items-center justify-center rounded-md p-1 ${className}`}>
+    {children}
+  </div>
+);
+
+const TabsTrigger = ({ children, value, className = "" }) => {
+  const { value: activo, onChange } = React.useContext(TabsContext);
+  return (
+    <button
+      className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
+        activo === value ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+      } ${className}`}
+      onClick={() => onChange(value)}
+    >
+      {children}
+    </button>
+  );
+};
+
+const TabsContent = ({ children, value, className = "" }) => {
+  const { value: activo } = React.useContext(TabsContext);
+  if (activo !== value) return null;
+  return (
+    <div className={`mt-2 ring-offset-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${className}`}>
+      {children}
+    </div>
+  );
+};
+
+const Dialog = ({ children, open, onOpenChange }) => {
+  if (!open) return null;
+  return (
+    <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+      <div className="fixed inset-0 bg-black bg-opacity-50" onClick={() => onOpenChange(false)} />
+      <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto">
+        {children}
+      </div>
+    </div>
+  );
+};
+
+const DialogContent = ({ children, className = "" }) => (
+  <div className={`bg-white rounded-lg shadow-lg p-6 w-full ${className}`}>
+    {children}
+  </div>
+);
+
+const DialogHeader = ({ children }) => (
+  <div className="mb-4">
+    {children}
+  </div>
+);
+
+const DialogTitle = ({ children }) => (
+  <h2 className="text-lg font-semibold">
+    {children}
+  </h2>
+);
+
+const DialogDescription = ({ children }) => (
+  <p className="text-sm text-gray-600 mt-1">
+    {children}
+  </p>
+);
+
+const DialogFooter = ({ children }) => (
+  <div className="flex justify-end gap-2 mt-4">
+    {children}
+  </div>
+);
+
+const Select = ({ children, onValueChange, value, defaultValue }) => {
+  const [isOpen, setIsOpen] = React.useState(false);
+  const [selectedLabel, setSelectedLabel] = React.useState('');
+  const selectRef = React.useRef(null);
+
+  React.useEffect(() => {
+    const handleClickOutside = (event) => {
+      if (selectRef.current && !selectRef.current.contains(event.target)) {
+        setIsOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleClickOutside);
+    return () => document.removeEventListener('mousedown', handleClickOutside);
+  }, []);
+
+  // Etiqueta del valor actual: permite precargar un Select controlado (edición).
+  const contenido = React.Children.toArray(children).find((child) => child && child.type === SelectContent);
+  const opciones = contenido ? React.Children.toArray(contenido.props.children) : [];
+  const valorActual = value ?? defaultValue ?? '';
+  const opcionActual = opciones.find(
+    (opcion) => opcion && opcion.type === SelectItem && String(opcion.props.value) === String(valorActual)
+  );
+  const etiqueta = selectedLabel || (opcionActual ? opcionActual.props.children : '');
+
+  const handleSelect = (val, label) => {
+    setSelectedLabel(label);
+    setIsOpen(false);
+    if (onValueChange) onValueChange(val);
+  };
+
+  return (
+    <div className="relative" ref={selectRef}>
+      {React.Children.map(children, child => {
+        if (child && child.type === SelectTrigger) {
+          return React.cloneElement(child, {
+            onClick: () => setIsOpen(!isOpen),
+            selectedLabel: etiqueta,
+          });
+        }
+        if (child && child.type === SelectContent) {
+          return isOpen ? React.cloneElement(child, {
+            onSelect: handleSelect,
+          }) : null;
+        }
+        return child;
+      })}
+    </div>
+  );
+};
+
+const SelectTrigger = ({ children, onClick, selectedLabel }) => (
+  <button
+    type="button"
+    onClick={onClick}
+    className="flex h-10 w-full items-center justify-between rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
+  >
+    {selectedLabel ? <span className="text-gray-900">{selectedLabel}</span> : children}
+    <svg className="h-4 w-4 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+      <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+    </svg>
+  </button>
+);
+
+const SelectValue = ({ placeholder }) => (
+  <span className="text-gray-500">{placeholder}</span>
+);
+
+const SelectContent = ({ children, onSelect }) => (
+  <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-300 rounded-md shadow-lg z-50 max-h-60 overflow-y-auto">
+    {React.Children.map(children, child => {
+      if (child && child.type === SelectItem) {
+        return React.cloneElement(child, { onSelect });
+      }
+      return child;
+    })}
+  </div>
+);
+
+const SelectItem = ({ children, value, onSelect }) => (
+  <div
+    onClick={() => onSelect(value, children)}
+    className="px-3 py-2 text-sm hover:bg-gray-100 cursor-pointer"
+  >
+    {children}
+  </div>
+);
+
+
 const PanelControl = () => {
   const navigate = useNavigate();
   // Usuario autenticado: evita que un administrador se quite a sí mismo todos los módulos.
@@ -984,7 +1288,6 @@ const PanelControl = () => {
       nombre: roleForm.nombre.trim(),
       nivel: etiquetaNivel(roleForm.nivelAccesoId),
       descripcion: roleForm.descripcion.trim(),
-      totalPermisos: permisosRolSeleccionados.length,
       permisosArchivo: { ...roleForm.permisos },
     };
 
@@ -1236,304 +1539,6 @@ const PanelControl = () => {
       : 'Datos del usuario y permisos de recurso asignados';
 
   const numero = (valor) => (valor === undefined || valor === null ? '—' : Number(valor));
-
-  // Componentes UI simplificados
-  const Card = ({ children, className = "" }) => (
-    <div className={`bg-white rounded-lg border shadow-sm ${className}`}>
-      {children}
-    </div>
-  );
-
-  const CardHeader = ({ children }) => (
-    <div className="p-6 pb-4">
-      {children}
-    </div>
-  );
-
-  const CardContent = ({ children, className = "" }) => (
-    <div className={`p-6 pt-0 ${className}`}>
-      {children}
-    </div>
-  );
-
-  const CardTitle = ({ children, className = "" }) => (
-    <h3 className={`text-lg font-semibold leading-none tracking-tight ${className}`}>
-      {children}
-    </h3>
-  );
-
-  const CardDescription = ({ children }) => (
-    <p className="text-sm text-gray-600 mt-1">
-      {children}
-    </p>
-  );
-
-  const Button = ({ children, className = "", variant = "default", size = "default", onClick, ...props }) => {
-    const baseClasses = "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none ring-offset-background";
-    
-    const variants = {
-      default: "bg-blue-600 text-white hover:bg-blue-700",
-      ghost: "hover:bg-gray-100 hover:text-gray-900",
-      outline: "border border-gray-300 bg-white hover:bg-gray-50",
-    };
-
-    const sizes = {
-      default: "h-10 py-2 px-4",
-      icon: "h-10 w-10",
-    };
-
-    return (
-      <button
-        className={`${baseClasses} ${variants[variant]} ${sizes[size]} ${className}`}
-        onClick={onClick}
-        {...props}
-      >
-        {children}
-      </button>
-    );
-  };
-
-  const Badge = ({ children, variant = "default", className = "" }) => {
-    const variants = {
-      default: "bg-blue-100 text-blue-800",
-      secondary: "bg-gray-100 text-gray-800",
-      outline: "border border-gray-300 text-gray-700",
-    };
-
-    return (
-      <span className={`inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium ${variants[variant]} ${className}`}>
-        {children}
-      </span>
-    );
-  };
-
-  const Input = ({ className = "", ...props }) => (
-    <input
-      className={`flex h-10 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
-      {...props}
-    />
-  );
-
-  const Label = ({ children, htmlFor, className = "" }) => (
-    <label
-      htmlFor={htmlFor}
-      className={`text-sm font-medium leading-none peer-disabled:cursor-not-allowed peer-disabled:opacity-70 ${className}`}
-    >
-      {children}
-    </label>
-  );
-
-  const Textarea = ({ className = "", ...props }) => (
-    <textarea
-      className={`flex min-h-[80px] w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white placeholder:text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
-      {...props}
-    />
-  );
-
-  const Switch = ({ id, defaultChecked = false, checked, ...props }) => (
-    <label className="relative inline-flex items-center cursor-pointer">
-      <input
-        type="checkbox"
-        id={id}
-        className="sr-only peer"
-        {...(checked === undefined ? { defaultChecked } : { checked })}
-        {...props}
-      />
-      <div className="w-11 h-6 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-5 after:w-5 after:transition-all peer-checked:bg-blue-600"></div>
-    </label>
-  );
-
-  // Sección "Permisos sobre archivos y carpetas": 9 interruptores (roles y niveles).
-  const SeccionPermisosArchivo = ({ idPrefijo, permisos, onCambiar, deshabilitado = false }) => (
-    <div className="space-y-2">
-      <Label className="flex items-center gap-2">
-        <Shield className="h-4 w-4 text-blue-600" />
-        Permisos sobre archivos y carpetas
-      </Label>
-      <p className="text-xs text-gray-500">
-        Lo que se conceda aquí se combina con los demás permisos: el usuario recibe la intersección de su rol, su
-        nivel de acceso y la compartición.
-      </p>
-      <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-x-4 gap-y-2 p-4 border rounded-lg bg-gray-50">
-        {CAMPOS_PERMISO_ARCHIVO.map(({ clave, etiqueta }) => (
-          <div key={clave} className="flex items-center justify-between gap-2">
-            <Label htmlFor={`${idPrefijo}-${clave}`} className="text-sm cursor-pointer">
-              {etiqueta}
-            </Label>
-            <Switch
-              id={`${idPrefijo}-${clave}`}
-              checked={Boolean(permisos?.[clave])}
-              disabled={deshabilitado}
-              onChange={(evento) => onCambiar(clave, evento.target.checked)}
-            />
-          </div>
-        ))}
-      </div>
-    </div>
-  );
-
-  const Tabs = ({ children, value, onValueChange, className = "" }) => (
-    <div className={className}>
-      {children}
-    </div>
-  );
-
-  const TabsList = ({ children, className = "" }) => (
-    <div className={`inline-flex h-10 items-center justify-center rounded-md p-1 ${className}`}>
-      {children}
-    </div>
-  );
-
-  const TabsTrigger = ({ children, value, className = "" }) => (
-    <button
-      className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
-        activeTab === value 
-          ? "bg-white text-gray-900 shadow-sm" 
-          : "text-gray-600 hover:text-gray-900"
-      } ${className}`}
-      onClick={() => setActiveTab(value)}
-    >
-      {children}
-    </button>
-  );
-
-  const TabsContent = ({ children, value, className = "" }) => {
-    if (activeTab !== value) return null;
-    return (
-      <div className={`mt-2 ring-offset-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${className}`}>
-        {children}
-      </div>
-    );
-  };
-
-  const Dialog = ({ children, open, onOpenChange }) => {
-    if (!open) return null;
-    return (
-      <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
-        <div className="fixed inset-0 bg-black bg-opacity-50" onClick={() => onOpenChange(false)} />
-        <div className="relative w-full max-w-2xl max-h-[90vh] overflow-y-auto">
-          {children}
-        </div>
-      </div>
-    );
-  };
-
-  const DialogContent = ({ children, className = "" }) => (
-    <div className={`bg-white rounded-lg shadow-lg p-6 w-full ${className}`}>
-      {children}
-    </div>
-  );
-
-  const DialogHeader = ({ children }) => (
-    <div className="mb-4">
-      {children}
-    </div>
-  );
-
-  const DialogTitle = ({ children }) => (
-    <h2 className="text-lg font-semibold">
-      {children}
-    </h2>
-  );
-
-  const DialogDescription = ({ children }) => (
-    <p className="text-sm text-gray-600 mt-1">
-      {children}
-    </p>
-  );
-
-  const DialogFooter = ({ children }) => (
-    <div className="flex justify-end gap-2 mt-4">
-      {children}
-    </div>
-  );
-
-  const Select = ({ children, onValueChange, value, defaultValue }) => {
-    const [isOpen, setIsOpen] = React.useState(false);
-    const [selectedLabel, setSelectedLabel] = React.useState('');
-    const selectRef = React.useRef(null);
-
-    React.useEffect(() => {
-      const handleClickOutside = (event) => {
-        if (selectRef.current && !selectRef.current.contains(event.target)) {
-          setIsOpen(false);
-        }
-      };
-      document.addEventListener('mousedown', handleClickOutside);
-      return () => document.removeEventListener('mousedown', handleClickOutside);
-    }, []);
-
-    // Etiqueta del valor actual: permite precargar un Select controlado (edición).
-    const contenido = React.Children.toArray(children).find((child) => child && child.type === SelectContent);
-    const opciones = contenido ? React.Children.toArray(contenido.props.children) : [];
-    const valorActual = value ?? defaultValue ?? '';
-    const opcionActual = opciones.find(
-      (opcion) => opcion && opcion.type === SelectItem && String(opcion.props.value) === String(valorActual)
-    );
-    const etiqueta = selectedLabel || (opcionActual ? opcionActual.props.children : '');
-
-    const handleSelect = (val, label) => {
-      setSelectedLabel(label);
-      setIsOpen(false);
-      if (onValueChange) onValueChange(val);
-    };
-
-    return (
-      <div className="relative" ref={selectRef}>
-        {React.Children.map(children, child => {
-          if (child && child.type === SelectTrigger) {
-            return React.cloneElement(child, {
-              onClick: () => setIsOpen(!isOpen),
-              selectedLabel: etiqueta,
-            });
-          }
-          if (child && child.type === SelectContent) {
-            return isOpen ? React.cloneElement(child, {
-              onSelect: handleSelect,
-            }) : null;
-          }
-          return child;
-        })}
-      </div>
-    );
-  };
-
-  const SelectTrigger = ({ children, onClick, selectedLabel }) => (
-    <button
-      type="button"
-      onClick={onClick}
-      className="flex h-10 w-full items-center justify-between rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white placeholder:text-gray-500 focus:outline-none focus:ring-2 focus:ring-blue-500 focus:ring-offset-2"
-    >
-      {selectedLabel ? <span className="text-gray-900">{selectedLabel}</span> : children}
-      <svg className="h-4 w-4 opacity-50" fill="none" stroke="currentColor" viewBox="0 0 24 24">
-        <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
-      </svg>
-    </button>
-  );
-
-  const SelectValue = ({ placeholder }) => (
-    <span className="text-gray-500">{placeholder}</span>
-  );
-
-  const SelectContent = ({ children, onSelect }) => (
-    <div className="absolute top-full left-0 right-0 mt-1 bg-white border border-gray-300 rounded-md shadow-lg z-50 max-h-60 overflow-y-auto">
-      {React.Children.map(children, child => {
-        if (child && child.type === SelectItem) {
-          return React.cloneElement(child, { onSelect });
-        }
-        return child;
-      })}
-    </div>
-  );
-
-  const SelectItem = ({ children, value, onSelect }) => (
-    <div
-      onClick={() => onSelect(value, children)}
-      className="px-3 py-2 text-sm hover:bg-gray-100 cursor-pointer"
-    >
-      {children}
-    </div>
-  );
 
   return (
     <div className="flex h-screen bg-gray-50">
@@ -2786,48 +2791,6 @@ const PanelControl = () => {
                     disabled={guardarRol.isPending}
                   />
                 </div>
-                <div className="space-y-2">
-                  <Label>Permisos del Rol</Label>
-                  <div className="max-h-48 overflow-y-auto p-4 border rounded-lg bg-gray-50">
-                    {permisosArbolQuery.isLoading || permisosRolActualQuery.isLoading ? (
-                      <div className="flex items-center gap-2 text-sm text-gray-500">
-                        <Loader2 className="h-4 w-4 animate-spin" />
-                        Cargando permisos...
-                      </div>
-                    ) : permisosArbolQuery.isError || permisosRolActualQuery.isError ? (
-                      <button
-                        type="button"
-                        onClick={() => {
-                          permisosArbolQuery.refetch();
-                          permisosRolActualQuery.refetch();
-                        }}
-                        className="text-sm text-red-600 underline"
-                      >
-                        No se pudieron cargar los permisos. Reintentar
-                      </button>
-                    ) : permisosArbol.length === 0 ? (
-                      <p className="text-sm text-gray-500">No hay permisos de módulo configurados.</p>
-                    ) : (
-                      <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-                        {permisosArbol.map((permission) => (
-                          <div key={permission.id} className="flex items-start space-x-2">
-                            <input
-                              type="checkbox"
-                              id={`role-${permission.id}`}
-                              className="rounded mt-0.5 flex-shrink-0"
-                              checked={permisosRolSeleccionados.includes(permission.id)}
-                              onChange={(e) => alternarPermisoRol(permission.id, e.target.checked)}
-                            />
-                            <Label htmlFor={`role-${permission.id}`} className="text-sm cursor-pointer">
-                              <span className="font-medium">{permission.nombre}</span>
-                              <span className="text-gray-500 ml-1">({permission.categoria})</span>
-                            </Label>
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                </div>
                 <SeccionPermisosArchivo
                   idPrefijo="rol-permiso-archivo"
                   permisos={roleForm.permisos}
@@ -2905,7 +2868,7 @@ const PanelControl = () => {
                   </div>
                   <div className="p-3 bg-gray-50 border rounded-lg">
                     <p className="text-xs text-gray-500">Permisos de recurso</p>
-                    <p className="text-sm font-medium">{rolCreado?.totalPermisos ?? 0} permiso(s)</p>
+
                   </div>
                 </div>
                 <div className="p-3 bg-gray-50 border rounded-lg">
