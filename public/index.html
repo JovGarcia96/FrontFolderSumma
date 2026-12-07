@@ -25,6 +25,14 @@
       Learn how to configure a non-root public URL by running `npm run build`.
     -->
     <title>FinDrive · Summa</title>
+    <script>
+      // Aplica el tema guardado antes de pintar para evitar un destello blanco.
+      try {
+        if (localStorage.getItem('findrive-tema') === 'oscuro') {
+          document.documentElement.classList.add('dark');
+        }
+      } catch (e) {}
+    </script>
     <!-- Dirección de la API editable sin recompilar (ver public/config.js). -->
     <script src="%PUBLIC_URL%/config.js"></script>
   </head>

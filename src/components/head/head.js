@@ -35,7 +35,15 @@ const Header = () => {
   const navigate = useNavigate();
   const { usuario, cerrarSesion, esAdministrador, hasPermiso } = useSession();
 
-  const [isDarkMode, setIsDarkMode] = useState(false);
+  // Tema claro/oscuro: se guarda en el navegador y se aplica al <html> para que
+  // todo el sitio (no solo la cabecera) cambie de contraste.
+  const [isDarkMode, setIsDarkMode] = useState(() => {
+    try {
+      return localStorage.getItem('findrive-tema') === 'oscuro';
+    } catch {
+      return false;
+    }
+  });
   const [showUserMenu, setShowUserMenu] = useState(false);
   const [termino, setTermino] = useState('');
   const [terminoDebounced, setTerminoDebounced] = useState('');
@@ -60,6 +68,15 @@ const Header = () => {
     const temporizador = setTimeout(() => setTerminoDebounced(termino), 300);
     return () => clearTimeout(temporizador);
   }, [termino]);
+
+  useEffect(() => {
+    document.documentElement.classList.toggle('dark', isDarkMode);
+    try {
+      localStorage.setItem('findrive-tema', isDarkMode ? 'oscuro' : 'claro');
+    } catch {
+      // Navegador en modo privado: el tema solo dura la sesión.
+    }
+  }, [isDarkMode]);
 
   useEffect(() => {
     const alClicFuera = (event) => {
@@ -90,7 +107,19 @@ const Header = () => {
     setBuscadorAbierto(false);
     setTermino('');
     if (resultado.tipo === 'archivo') {
-      navigate(`/mis-archivos?tab=mis-archivos&buscar=${encodeURIComponent(resultado.nombre)}`);
+      // Cada archivo se abre en el módulo al que pertenece y al que el usuario
+      // tiene acceso (la búsqueda ya viene filtrada por permisos).
+      const porModulo = {
+        tramites_notariales: '/tramites_notariales',
+        banca_primer_piso: '/banca_primerpiso',
+        banca_segundopiso: '/banca_segundopiso',
+        banco: '/bank',
+        giroscomerciales: '/giroscomerciales',
+        dominios: '/dominios',
+      };
+      const destino = porModulo[resultado.moduloOrigen] || '/mis-archivos';
+      const tab = destino === '/mis-archivos' ? '&tab=mis-archivos' : '';
+      navigate(`${destino}?buscar=${encodeURIComponent(resultado.nombre)}${tab}`);
       return;
     }
     if (resultado.tipo === 'carpeta') {
