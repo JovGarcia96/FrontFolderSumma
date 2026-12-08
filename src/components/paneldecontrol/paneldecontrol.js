@@ -13,6 +13,7 @@ import {
   Edit,
   Trash2,
   Eye,
+  EyeOff,
   Lock,
   Unlock,
   Crown,
@@ -666,8 +667,25 @@ const PanelControl = () => {
   const [permisosSeleccionados, setPermisosSeleccionados] = useState([]);
   // Claves de módulos marcadas en el diálogo de usuario (propias; vacío = hereda del rol).
   const [modulosSeleccionados, setModulosSeleccionados] = useState([]);
+  // En el alta los módulos se heredan del rol; solo se piden si se decide personalizar.
+  const [modulosPropiosUsuario, setModulosPropiosUsuario] = useState(false);
   // Resumen del alta: vive solo en memoria y se muestra una vez (incluye la contraseña temporal).
   const [usuarioCreado, setUsuarioCreado] = useState(null);
+  // Diálogo "Ver contraseña": consulta la copia cifrada y la revela con el ojito.
+  const [contrasenaDialog, setContrasenaDialog] = useState({
+    open: false,
+    usuario: null,
+    cargando: false,
+    contrasena: null,
+    mensaje: null,
+    visible: false,
+  });
+  // Sección "Cambiar contraseña" del diálogo de edición.
+  const [contrasenaEdicion, setContrasenaEdicion] = useState({
+    modo: 'sin_cambio',
+    contrasena: '',
+    confirmacion: '',
+  });
   // Diálogo "Módulos" de una fila de la lista de usuarios.
   const [modulosUsuarioDialog, setModulosUsuarioDialog] = useState({ open: false, usuario: null });
   const [modulosUsuarioForm, setModulosUsuarioForm] = useState([]);
@@ -744,6 +762,10 @@ const PanelControl = () => {
   // Módulos del rol en edición y del diálogo "Módulos" de una fila.
   const modulosRolQuery = useModulosRol(
     roleDialog.open && roleDialog.mode === 'editar' ? roleDialog.rol?.id : null
+  );
+  // Módulos que heredaría el usuario según el rol elegido en su diálogo.
+  const modulosRolSeleccionadoQuery = useModulosRol(
+    userDialog.open && userForm.rolId ? userForm.rolId : null
   );
   const modulosDialogUsuarioId = modulosUsuarioDialog.open ? modulosUsuarioDialog.usuario?.id : null;
   const modulosDialogQuery = useModulosUsuario(modulosDialogUsuarioId);
@@ -859,7 +881,7 @@ const PanelControl = () => {
   );
 
   const actualizarUsuario = useApiMutation(
-    async ({ id, form, permisoIds, permisosActuales, modulos }) => {
+    async ({ id, form, permisoIds, permisosActuales, modulos, cambioContrasena }) => {
       const modulosDeseados = Array.isArray(modulos) ? modulos : [];
       await usuariosService.actualizar(id, {
         nombreCompleto: form.nombreCompleto.trim(),
@@ -885,7 +907,17 @@ const PanelControl = () => {
 
       const modulosFinales = await confirmarModulosUsuario(id, modulosDeseados);
 
-      return { nuevos: nuevos.length, quitados: quitados.length, modulosFinales };
+      // Contraseña: solo si el administrador la cambió en este diálogo.
+      let contrasena = null;
+      if (cambioContrasena?.modo === 'manual') {
+        await usuariosService.cambiarContrasena(id, cambioContrasena.contrasena);
+        contrasena = { tipo: 'manual', valor: cambioContrasena.contrasena };
+      } else if (cambioContrasena?.modo === 'automatica') {
+        const respuesta = await usuariosService.restablecerPassword(id, false);
+        contrasena = { tipo: 'automatica', valor: respuesta.contrasenaTemporal };
+      }
+
+      return { nuevos: nuevos.length, quitados: quitados.length, modulosFinales, contrasena };
     },
     { invalidate: [CLAVE_USUARIOS] }
   );
@@ -1170,8 +1202,61 @@ const PanelControl = () => {
       permisos: { ...actual.permisos, [clave]: marcado },
     }));
 
-  const abrirUsuario = (mode, usuario = null) => setUserDialog({ open: true, mode, usuario });
+  const abrirUsuario = (mode, usuario = null) => {
+    setUserDialog({ open: true, mode, usuario });
+    // Al editar se conserva el control explícito; al crear se hereda el rol por defecto.
+    setModulosPropiosUsuario(mode !== 'crear');
+    // La contraseña solo cambia si el administrador lo pide dentro del diálogo.
+    setContrasenaEdicion({ modo: 'sin_cambio', contrasena: '', confirmacion: '' });
+  };
   const cerrarUsuario = () => setUserDialog({ open: false, mode: 'crear', usuario: null });
+
+  /**
+   * Muestra la última contraseña asignada desde el panel. El servidor la
+   * descifra; aquí llega enmascarada y el ojito la revela.
+   */
+  const abrirContrasena = async (usuario) => {
+    setContrasenaDialog({
+      open: true,
+      usuario,
+      cargando: true,
+      contrasena: null,
+      mensaje: null,
+      visible: false,
+    });
+    try {
+      const respuesta = await usuariosService.obtenerContrasena(usuario.id);
+      setContrasenaDialog((actual) =>
+        actual.usuario?.id === usuario.id
+          ? {
+              ...actual,
+              cargando: false,
+              contrasena: respuesta?.contrasena ?? null,
+              mensaje: respuesta?.mensaje ?? null,
+            }
+          : actual
+      );
+    } catch (error) {
+      setContrasenaDialog((actual) =>
+        actual.usuario?.id === usuario.id
+          ? { ...actual, cargando: false, mensaje: error.message || 'No se pudo consultar la contraseña.' }
+          : actual
+      );
+    }
+  };
+  const cerrarContrasena = () =>
+    setContrasenaDialog({ open: false, usuario: null, cargando: false, contrasena: null, mensaje: null, visible: false });
+  const alternarContrasenaVisible = () =>
+    setContrasenaDialog((actual) => ({ ...actual, visible: !actual.visible }));
+  const copiarContrasenaDialogo = async () => {
+    if (!contrasenaDialog.contrasena) return;
+    try {
+      await navigator.clipboard.writeText(contrasenaDialog.contrasena);
+      toast.success('Contraseña copiada');
+    } catch {
+      toast.error('El navegador no permitió copiar la contraseña.');
+    }
+  };
 
   const abrirRol = (mode, rol = null) => setRoleDialog({ open: true, mode, rol });
   const cerrarRol = () => setRoleDialog({ open: false, mode: 'crear', rol: null });
@@ -1236,12 +1321,16 @@ const PanelControl = () => {
 
     if (
       userDialog.mode === 'editar' &&
+      modulosPropiosUsuario &&
       modulosSeleccionados.length === 0 &&
       esUsuarioActual(userDialog.usuario?.id)
     ) {
       toast.error('No puedes quitarte a ti mismo todos los módulos. Deja al menos uno marcado.');
       return;
     }
+
+    // Sin personalización el usuario hereda los módulos de su rol.
+    const modulosAEnviar = modulosPropiosUsuario ? modulosSeleccionados : [];
 
     if (userDialog.mode === 'crear') {
       // Contraseña manual: se valida en cliente antes de enviar nada.
@@ -1265,7 +1354,7 @@ const PanelControl = () => {
       };
 
       crearUsuario.mutate(
-        { form: userForm, permisoIds: permisosSeleccionados, modulos: modulosSeleccionados },
+        { form: userForm, permisoIds: permisosSeleccionados, modulos: modulosAEnviar },
         {
           onSuccess: ({ creado, permisosFallidos, modulosFinales }) => {
             cerrarUsuario();
@@ -1291,22 +1380,49 @@ const PanelControl = () => {
       return;
     }
 
+    // Edición: la contraseña manual se valida antes de tocar los demás datos.
+    if (userDialog.mode === 'editar' && contrasenaEdicion.modo === 'manual') {
+      const errorContrasena = validarContrasenaManual(
+        contrasenaEdicion.contrasena,
+        contrasenaEdicion.confirmacion
+      );
+      if (errorContrasena) {
+        toast.error(errorContrasena);
+        return;
+      }
+    }
+
     actualizarUsuario.mutate(
       {
         id: userDialog.usuario.id,
         form: userForm,
         permisoIds: permisosSeleccionados,
         permisosActuales: (permisosUsuarioQuery.data || []).map((permiso) => permiso.permisoUsuarioId),
-        modulos: modulosSeleccionados,
+        modulos: modulosAEnviar,
+        cambioContrasena: contrasenaEdicion,
       },
       {
-        onSuccess: ({ nuevos, quitados, modulosFinales }) => {
+        onSuccess: ({ nuevos, quitados, modulosFinales, contrasena }) => {
           cerrarUsuario();
           toast.success(
             nuevos || quitados
               ? `Usuario actualizado correctamente (${nuevos} permiso(s) asignados, ${quitados} retirados)`
               : 'Usuario actualizado correctamente'
           );
+          if (contrasena?.valor) {
+            // Se muestra en el diálogo de contraseña para poder copiarla.
+            setContrasenaDialog({
+              open: true,
+              usuario: userDialog.usuario,
+              cargando: false,
+              contrasena: contrasena.valor,
+              mensaje:
+                contrasena.tipo === 'automatica'
+                  ? 'Contraseña temporal generada. Las sesiones abiertas con la anterior se cerraron.'
+                  : 'Contraseña actualizada. Las sesiones abiertas con la anterior se cerraron.',
+              visible: true,
+            });
+          }
           if (modulosFinales && modulosFinales.confirmado === false) {
             toast.error('Los cambios se guardaron, pero no se pudo verificar la asignación de módulos.');
           }
@@ -1946,8 +2062,23 @@ const PanelControl = () => {
                               </div>
                             </div>
                             <div className="flex items-center gap-2">
-                              <Button variant="ghost" size="icon" onClick={() => abrirUsuario('ver', user)}>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                title="Ver detalle"
+                                aria-label={`Ver detalle de ${user.nombre}`}
+                                onClick={() => abrirUsuario('ver', user)}
+                              >
                                 <Eye className="h-4 w-4" />
+                              </Button>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                title="Ver contraseña"
+                                aria-label={`Ver contraseña de ${user.nombre}`}
+                                onClick={() => abrirContrasena(user)}
+                              >
+                                <KeyRound className="h-4 w-4 text-amber-600" />
                               </Button>
                               <Button
                                 variant="ghost"
@@ -1958,7 +2089,13 @@ const PanelControl = () => {
                               >
                                 <LayoutGrid className="h-4 w-4 text-blue-600" />
                               </Button>
-                              <Button variant="ghost" size="icon" onClick={() => abrirUsuario('editar', user)}>
+                              <Button
+                                variant="ghost"
+                                size="icon"
+                                title="Editar usuario"
+                                aria-label={`Editar usuario ${user.nombre}`}
+                                onClick={() => abrirUsuario('editar', user)}
+                              >
                                 <Edit className="h-4 w-4" />
                               </Button>
                               <Button
@@ -2641,6 +2778,114 @@ const PanelControl = () => {
                     )}
                   </div>
                 )}
+                {userDialog.mode === 'editar' && (
+                  <div className="space-y-2 rounded-lg border border-gray-200 p-4">
+                    <Label className="flex items-center gap-2">
+                      <KeyRound className="h-4 w-4 text-amber-600" />
+                      Cambiar contraseña
+                    </Label>
+                    <p className="text-xs text-gray-500">
+                      Opcional: si no eliges nada, la contraseña actual se conserva.
+                    </p>
+                    <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
+                      {[
+                        { valor: 'sin_cambio', titulo: 'No cambiar' },
+                        { valor: 'automatica', titulo: 'Generar automáticamente' },
+                        { valor: 'manual', titulo: 'Definir manualmente' },
+                      ].map((opcion) => {
+                        const seleccionada = contrasenaEdicion.modo === opcion.valor;
+                        return (
+                          <label
+                            key={opcion.valor}
+                            htmlFor={`editarContrasenaModo-${opcion.valor}`}
+                            className={`flex items-center gap-2 p-3 border rounded-lg cursor-pointer transition-colors ${
+                              seleccionada ? 'border-amber-500 bg-amber-50' : 'border-gray-300 bg-white hover:bg-gray-50'
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              id={`editarContrasenaModo-${opcion.valor}`}
+                              name="editarContrasenaModo"
+                              value={opcion.valor}
+                              checked={seleccionada}
+                              disabled={guardandoUsuario}
+                              onChange={() =>
+                                setContrasenaEdicion((actual) => ({ ...actual, modo: opcion.valor }))
+                              }
+                            />
+                            <span className="text-sm font-medium">{opcion.titulo}</span>
+                          </label>
+                        );
+                      })}
+                    </div>
+                    {contrasenaEdicion.modo === 'automatica' && (
+                      <p className="text-xs text-gray-600">
+                        Al guardar se generará una contraseña temporal segura y se mostrará una sola vez.
+                      </p>
+                    )}
+                    {contrasenaEdicion.modo === 'manual' && (
+                      <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
+                        <div className="space-y-2">
+                          <Label htmlFor="contrasenaEditar">Nueva contraseña</Label>
+                          <Input
+                            id="contrasenaEditar"
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder="Mínimo 10 caracteres"
+                            value={contrasenaEdicion.contrasena}
+                            onChange={(e) =>
+                              setContrasenaEdicion((actual) => ({ ...actual, contrasena: e.target.value }))
+                            }
+                            disabled={guardandoUsuario}
+                          />
+                        </div>
+                        <div className="space-y-2">
+                          <Label htmlFor="confirmacionContrasenaEditar">Confirmar contraseña</Label>
+                          <Input
+                            id="confirmacionContrasenaEditar"
+                            type="password"
+                            autoComplete="new-password"
+                            placeholder="Repite la contraseña"
+                            value={contrasenaEdicion.confirmacion}
+                            onChange={(e) =>
+                              setContrasenaEdicion((actual) => ({ ...actual, confirmacion: e.target.value }))
+                            }
+                            disabled={guardandoUsuario}
+                          />
+                        </div>
+                        <p className="text-xs text-gray-500 sm:col-span-2">
+                          Debe incluir al menos 10 caracteres, una mayúscula, una minúscula, un número y un símbolo.
+                        </p>
+                      </div>
+                    )}
+                    <Button
+                      type="button"
+                      variant="outline"
+                      size="sm"
+                      onClick={() => abrirContrasena(userDialog.usuario)}
+                    >
+                      <Eye className="h-4 w-4 mr-2" />
+                      Ver contraseña actual
+                    </Button>
+                  </div>
+                )}
+                {soloLectura && (
+                  <div className="flex items-center justify-between gap-3 rounded-lg border border-gray-200 p-4">
+                    <div>
+                      <p className="text-sm font-medium flex items-center gap-2">
+                        <KeyRound className="h-4 w-4 text-amber-600" />
+                        Contraseña
+                      </p>
+                      <p className="text-xs text-gray-500">
+                        Se guarda cifrada; el ojito la muestra enmascarada y permite revelarla.
+                      </p>
+                    </div>
+                    <Button type="button" variant="outline" size="sm" onClick={() => abrirContrasena(userDialog.usuario)}>
+                      <Eye className="h-4 w-4 mr-2" />
+                      Ver contraseña
+                    </Button>
+                  </div>
+                )}
                 <div className="space-y-2">
                   <Label>Permisos del Usuario</Label>
                   <div className="max-h-48 overflow-y-auto p-4 border rounded-lg bg-gray-50">
@@ -2684,19 +2929,72 @@ const PanelControl = () => {
                     )}
                   </div>
                 </div>
-                <SelectorModulos
-                  titulo="Módulos con acceso"
-                  ayuda="El usuario solo verá estos módulos en el menú. Si no eliges ninguno, hereda los módulos de su rol."
-                  catalogo={catalogoModulos}
-                  seleccionados={modulosSeleccionados}
-                  onCambiar={setModulosSeleccionados}
-                  deshabilitado={soloLectura}
-                  cargando={cargandoModulosUsuario}
-                  error={Boolean(userDialog.mode !== 'crear' && modulosUsuarioQuery.isError)}
-                  onReintentar={() => modulosUsuarioQuery.refetch()}
-                  idPrefijo="modulo-usuario"
-                  notaVacio="Sin módulos propios: el usuario heredará los módulos de su rol."
-                />
+                {/* Los módulos se definen una sola vez, en el rol. Aquí solo se
+                    muestra lo que hereda y, si hace falta, se personaliza. */}
+                <div className="rounded-lg border border-gray-200 bg-gray-50 p-4 space-y-3">
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <p className="text-sm font-medium text-gray-900">Módulos con acceso</p>
+                      <p className="text-xs text-gray-600">
+                        Se toman del rol seleccionado, así no se capturan dos veces.
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <Switch
+                        id="modulosPropios"
+                        checked={modulosPropiosUsuario}
+                        onChange={(e) => setModulosPropiosUsuario(e.target.checked)}
+                        disabled={soloLectura}
+                      />
+                      <Label htmlFor="modulosPropios" className="text-xs text-gray-700 whitespace-nowrap">
+                        Personalizar
+                      </Label>
+                    </div>
+                  </div>
+
+                  {modulosPropiosUsuario ? (
+                    <SelectorModulos
+                      titulo="Módulos propios del usuario"
+                      ayuda="Al guardar, estos módulos reemplazan a los del rol para este usuario."
+                      catalogo={catalogoModulos}
+                      seleccionados={modulosSeleccionados}
+                      onCambiar={setModulosSeleccionados}
+                      deshabilitado={soloLectura}
+                      cargando={cargandoModulosUsuario}
+                      error={Boolean(userDialog.mode !== 'crear' && modulosUsuarioQuery.isError)}
+                      onReintentar={() => modulosUsuarioQuery.refetch()}
+                      idPrefijo="modulo-usuario"
+                      notaVacio="Sin módulos propios: el usuario heredará los módulos de su rol."
+                    />
+                  ) : (
+                    <div className="flex flex-wrap gap-1.5">
+                      {(() => {
+                        const clavesRol = normalizarClavesModulos(modulosRolSeleccionadoQuery.data);
+                        if (!userForm.rolId) {
+                          return <span className="text-xs text-amber-600">Elige un rol para ver sus módulos.</span>;
+                        }
+                        if (modulosRolSeleccionadoQuery.isLoading) {
+                          return <span className="text-xs text-gray-500">Cargando módulos del rol...</span>;
+                        }
+                        if (clavesRol.length === 0) {
+                          return (
+                            <span className="text-xs text-amber-600">
+                              Este rol aún no tiene módulos. Configúralos en la sección de roles.
+                            </span>
+                          );
+                        }
+                        return clavesRol.map((clave) => (
+                          <span
+                            key={clave}
+                            className="inline-flex items-center rounded-full bg-white border border-gray-200 px-2 py-0.5 text-xs text-gray-700"
+                          >
+                            {catalogoModulos.find((modulo) => modulo.clave === clave)?.nombre || clave}
+                          </span>
+                        ));
+                      })()}
+                    </div>
+                  )}
+                </div>
                 <div className="flex items-center space-x-2">
                   {userDialog.mode === 'crear' ? (
                     <>
@@ -2817,6 +3115,67 @@ const PanelControl = () => {
               </div>
               <DialogFooter>
                 <Button onClick={() => setUsuarioCreado(null)}>Entendido</Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* Ver contraseña: copia cifrada que se revela con el ojito */}
+          <Dialog open={contrasenaDialog.open} onOpenChange={(abierto) => { if (!abierto) cerrarContrasena(); }}>
+            <DialogContent className="max-w-lg">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <KeyRound className="h-5 w-5 text-amber-600" />
+                  Contraseña de {contrasenaDialog.usuario?.nombre || 'usuario'}
+                </DialogTitle>
+                <DialogDescription>
+                  Es la última contraseña asignada desde el panel. Se guarda cifrada y solo un administrador puede consultarla.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-3 py-2">
+                {contrasenaDialog.cargando ? (
+                  <div className="flex items-center gap-2 text-sm text-gray-600">
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    Consultando la contraseña...
+                  </div>
+                ) : contrasenaDialog.contrasena ? (
+                  <div className="flex items-center justify-between gap-3 p-4 bg-gray-50 border rounded-lg">
+                    <code
+                      className="text-lg font-mono break-all"
+                      data-testid="contrasena-revelada"
+                    >
+                      {contrasenaDialog.visible ? contrasenaDialog.contrasena : '•'.repeat(12)}
+                    </code>
+                    <div className="flex items-center gap-1">
+                      <Button
+                        variant="ghost"
+                        size="icon"
+                        title={contrasenaDialog.visible ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                        aria-label={contrasenaDialog.visible ? 'Ocultar contraseña' : 'Mostrar contraseña'}
+                        aria-pressed={contrasenaDialog.visible}
+                        onClick={alternarContrasenaVisible}
+                      >
+                        {contrasenaDialog.visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+                      </Button>
+                      <Button variant="outline" size="sm" onClick={copiarContrasenaDialogo}>
+                        <Copy className="h-4 w-4 mr-2" />
+                        Copiar
+                      </Button>
+                    </div>
+                  </div>
+                ) : (
+                  <p className="text-sm text-gray-600">
+                    {contrasenaDialog.mensaje || 'Este usuario no tiene una contraseña registrada desde el panel.'}
+                  </p>
+                )}
+                {contrasenaDialog.mensaje && contrasenaDialog.contrasena && (
+                  <p className="text-xs text-gray-500">{contrasenaDialog.mensaje}</p>
+                )}
+                <p className="text-xs text-amber-700">
+                  Compártela por un canal seguro y pide al usuario cambiarla al iniciar sesión.
+                </p>
+              </div>
+              <DialogFooter>
+                <Button onClick={cerrarContrasena}>Cerrar</Button>
               </DialogFooter>
             </DialogContent>
           </Dialog>

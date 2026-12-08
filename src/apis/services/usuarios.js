@@ -87,6 +87,24 @@ export const usuariosService = {
     return data;
   },
 
+  /**
+   * Última contraseña asignada desde el panel, descifrada en el servidor.
+   * Si nunca se asignó una desde aquí, `contrasena` llega en null y `mensaje`
+   * indica que hay que reiniciarla.
+   */
+  async obtenerContrasena(usuarioId) {
+    const { data } = await api.get(endpoints.usuarios.contrasena(usuarioId));
+    return data; // { idUsuario, nombreUsuario, contrasena, mensaje }
+  },
+
+  /** Asigna una contraseña definida por el administrador (no aleatoria). */
+  async cambiarContrasena(usuarioId, contrasena) {
+    const { data } = await api.put(endpoints.usuarios.contrasena(usuarioId), {
+      contrasena,
+    });
+    return data;
+  },
+
   async permisos(usuarioId) {
     const { data } = await api.get(endpoints.usuarios.permisos(usuarioId));
     return data;

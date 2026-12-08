@@ -56,6 +56,7 @@ import {
   Move,
   Scissors,
   FolderPlus,
+  Pencil,
   Grid,
   User,
   ChevronRight,
@@ -455,6 +456,9 @@ const DocumentUploadGrid = ({
   onFileDownload,
   onSaveText,
   onMassUpload,
+  onRenameFolder,
+  onShareFolder,
+  onDeleteFolder,
   isPending = false,
   subida = null
 }) => {
@@ -614,14 +618,40 @@ const DocumentUploadGrid = ({
             </div>
           </div>
         </div>
-        <button 
-          onClick={handleMassUploadClick}
-          disabled={isPending}
-          className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-        >
-          <Files className="h-4 w-4" />
-          Subida Masiva
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            onClick={onRenameFolder}
+            className="flex items-center gap-1.5 px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm"
+            title="Renombrar subcarpeta"
+          >
+            <Pencil className="h-4 w-4" />
+            Renombrar
+          </button>
+          <button
+            onClick={onShareFolder}
+            className="flex items-center gap-1.5 px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm"
+            title="Compartir subcarpeta"
+          >
+            <UserCheck className="h-4 w-4" />
+            Compartir
+          </button>
+          <button
+            onClick={onDeleteFolder}
+            className="flex items-center gap-1.5 px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors text-sm"
+            title="Eliminar subcarpeta"
+          >
+            <Trash2 className="h-4 w-4" />
+            Eliminar
+          </button>
+          <button 
+            onClick={handleMassUploadClick}
+            disabled={isPending}
+            className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+          >
+            <Files className="h-4 w-4" />
+            Subida Masiva
+          </button>
+        </div>
       </div>
 
       {/* Grid de documentos */}
@@ -751,32 +781,30 @@ const DocumentUploadGrid = ({
                           </>
                         )}
                       </button>
-                      {uploadedFile && (
-                        <>
-                          <button
-                            onClick={() => onFileView?.(document)}
-                            className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
-                            title="Ver archivo"
-                          >
-                            <Eye className="h-4 w-4" />
-                          </button>
-                          <button
-                            onClick={() => onFileDownload?.(document)}
-                            className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
-                            title="Descargar"
-                          >
-                            <Download className="h-4 w-4" />
-                          </button>
-                          <button
-                            onClick={() => onFileDelete?.(document)}
-                            disabled={isPending}
-                            className="px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
-                            title="Eliminar"
-                          >
-                            <Trash2 className="h-4 w-4" />
-                          </button>
-                        </>
-                      )}
+                      <button
+                        onClick={() => onFileView?.(document)}
+                        disabled={!uploadedFile}
+                        className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="Ver archivo"
+                      >
+                        <Eye className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => onFileDownload?.(document)}
+                        disabled={!uploadedFile}
+                        className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="Descargar"
+                      >
+                        <Download className="h-4 w-4" />
+                      </button>
+                      <button
+                        onClick={() => onFileDelete?.(document)}
+                        disabled={isPending || !uploadedFile}
+                        className="px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        title="Eliminar"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
                     </>
                   )}
                 </div>
@@ -1073,9 +1101,22 @@ const TramitesNotariales = () => {
     { invalidate: CLAVES_DOCUMENTOS }
   );
 
-  const eliminarDocumento = useApiMutation((documentoId) => tramitesService.eliminar(documentoId), {
-    invalidate: CLAVES_DOCUMENTOS,
-  });
+  /**
+   * Elimina un documento del expediente: primero el archivo físico (blob y su
+   * registro) y después el registro de trámite. Si solo se borraba el registro,
+   * el archivo seguía en la carpeta y la tarjeta continuaba como "Archivo cargado".
+   * Acepta un id suelto por compatibilidad con llamadas antiguas.
+   */
+  const eliminarDocumento = useApiMutation(
+    async (objetivo) => {
+      const documentoId = typeof objetivo === 'object' ? objetivo?.documentoId : objetivo;
+      const archivoId = typeof objetivo === 'object' ? objetivo?.archivoId : null;
+      if (archivoId) await archivosService.eliminar(archivoId);
+      if (documentoId) await tramitesService.eliminar(documentoId);
+      return true;
+    },
+    { invalidate: CLAVES_DOCUMENTOS }
+  );
 
   const crearCarpeta = useApiMutation(
     ({ nombre, carpetaPadreId, tipoPersona }) =>
@@ -2467,14 +2508,19 @@ const TramitesNotariales = () => {
 
   // Elimina (baja lógica) el documento de trámite del requisito.
   const handleDeleteDocument = (document, carpeta) => {
-    if (!document?.documentoId) {
+    if (!document?.documentoId && !document?.archivoId) {
       toast.error('El documento aún no tiene un registro que eliminar');
       return;
     }
-    eliminarDocumento.mutate(document.documentoId, {
+    const nombreCarpeta = carpeta?.name ? ` de "${carpeta.name}"` : '';
+    if (!window.confirm(`¿Eliminar "${document.name}"${nombreCarpeta}? El archivo se borrará de la carpeta.`)) return;
+    eliminarDocumento.mutate(
+      { documentoId: document.documentoId, archivoId: document.archivoId },
+      {
       onSuccess: () => toast.success(`"${document.name}" eliminado`),
       onError: (e) => toast.error(e.message || 'No se pudo eliminar el documento'),
-    });
+      }
+    );
   };
 
   // Abre el archivo del documento en una pestaña (descarga autenticada).
@@ -4487,6 +4533,18 @@ const TramitesNotariales = () => {
         onFileView={handleOpenDocumentFile}
         onFileDownload={handleDownload}
         onSaveText={(document, valorTexto) => handleSaveTextDocument(selectedSubfolder, document, valorTexto)}
+        onRenameFolder={() => openRenameModal(selectedSubfolder)}
+        onShareFolder={() => openPermissionsModal(selectedSubfolder)}
+        onDeleteFolder={() => {
+          if (!window.confirm(`¿Eliminar la subcarpeta "${selectedSubfolder.name}"?`)) return;
+          eliminarCarpeta.mutate(selectedSubfolder.id, {
+            onSuccess: () => {
+              toast.success('Subcarpeta eliminada');
+              goBackFromSubfolder();
+            },
+            onError: (e) => toast.error(e.message || 'No se pudo eliminar la subcarpeta'),
+          });
+        }}
         onMassUpload={(files) => {
           setMassUploadFiles(files);
           setShowMassUploadModal(true);
@@ -5368,23 +5426,6 @@ const TramitesNotariales = () => {
                     <Filter className="h-4 w-4 text-gray-400" />
                   </button>
                 </div>
-              </div>
-            </div>
-          )}
-
-          {/* Header para vista de detalle de carpeta */}
-          {currentView === 'folder-detail' && selectedFolder && (
-            <div className="mb-6">
-              <div className="flex items-center gap-3 mb-4">
-                <button 
-                  onClick={goBackToFolders}
-                  className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-                >
-                  <ArrowLeft className="h-5 w-5 text-gray-600" />
-                </button>
-                <h1 className="text-2xl font-bold text-gray-900">
-                  {selectedFolder.name} - Detalles
-                </h1>
               </div>
             </div>
           )}

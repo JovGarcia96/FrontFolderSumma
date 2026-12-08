@@ -44,6 +44,8 @@ export const endpoints = {
     desbloquear: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}/desbloquear`,
     resetPassword: (usuarioId, desbloquear = true) =>
       `${API}/Usuarios/${id(usuarioId)}/reset-password${query({ desbloquear })}`,
+    // Copia cifrada que solo el administrador puede leer o reemplazar.
+    contrasena: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}/contrasena`,
     permisos: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}/permisos`,
     modulos: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}/modulos`,
     asignarPermiso: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}/permisos`,
