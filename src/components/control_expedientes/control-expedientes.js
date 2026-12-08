@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import toast from 'react-hot-toast';
 import {
@@ -20,6 +20,7 @@ import { useSession } from '../../context/SessionContext';
 import TarjetasResumen from './resumen-tarjetas';
 import ExpedienteCard from './expediente-card';
 import DetalleExpediente from './detalle-expediente';
+import ModalDocumentoVencido from '../ui/modal-documento-vencido';
 import ProximosVencimientos from './proximos-vencimientos';
 import DialogoCompartir from './dialogo-compartir';
 import DialogoAnalisis from './dialogo-analisis';
@@ -103,10 +104,37 @@ const ControlExpedientes = () => {
   const [validacion, setValidacion] = useState(null);
   const [progreso, setProgreso] = useState(null);
   const [actualizando, setActualizando] = useState(false);
+  const [avisoVencidos, setAvisoVencidos] = useState(null);
+  const expedientesAvisados = useRef(new Set());
 
   const resumenQuery = useTramitesResumen();
   const vencimientosQuery = useVencimientos(DIAS_VENCIMIENTOS);
   const expedienteQuery = useExpediente(carpetaId);
+
+  // Al abrir un expediente con requisitos vencidos se muestra el aviso una vez.
+  useEffect(() => {
+    const expediente = expedienteQuery.data;
+    if (!expediente || expedientesAvisados.current.has(expediente.carpetaId)) return;
+
+    const vencidos = (expediente.requisitos || []).filter(
+      (requisito) =>
+        requisito.estado === 'vencido' ||
+        (requisito.diasParaVencer !== null &&
+          requisito.diasParaVencer !== undefined &&
+          Number(requisito.diasParaVencer) < 0)
+    );
+    if (vencidos.length === 0) return;
+
+    expedientesAvisados.current.add(expediente.carpetaId);
+    setAvisoVencidos({
+      contexto: expediente.nombre,
+      documentos: vencidos.map((requisito) => ({
+        nombre: requisito.nombre,
+        fechaVencimiento: requisito.fechaVencimiento,
+        diasParaVencer: requisito.diasParaVencer,
+      })),
+    });
+  }, [expedienteQuery.data]);
 
   const resumen = resumenQuery.data;
   const expedientes = useMemo(
@@ -458,6 +486,12 @@ const ControlExpedientes = () => {
           onCerrar={() => setAnalisis(null)}
         />
       )}
+
+      <ModalDocumentoVencido
+        documentos={avisoVencidos?.documentos || []}
+        contexto={avisoVencidos?.contexto}
+        onCerrar={() => setAvisoVencidos(null)}
+      />
 
       {validacion && (
         <DialogoValidacion

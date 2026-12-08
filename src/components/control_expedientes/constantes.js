@@ -57,6 +57,21 @@ export const estadoValidacion = (estado) =>
 export const etiquetaTipoPersona = (tipo) =>
   tipo === 'moral' ? 'Persona moral' : tipo === 'fisica' ? 'Persona física' : 'Sin tipo';
 
+/** "Vigencia 3 meses", "Vigencia 3 años", "Vigencia 45 días"; null si no aplica. */
+export const textoVigencia = (dias) => {
+  const numero = Number(dias);
+  if (!numero || numero <= 0) return null;
+  if (numero % 365 === 0) {
+    const anios = numero / 365;
+    return anios === 1 ? 'Vigencia 1 año' : `Vigencia ${anios} años`;
+  }
+  if (numero % 30 === 0) {
+    const meses = numero / 30;
+    return meses === 1 ? 'Vigencia 1 mes' : `Vigencia ${meses} meses`;
+  }
+  return `Vigencia ${numero} días`;
+};
+
 /** "Vence en 12 días", "Vence hoy", "Vencido hace 3 días"; null si no aplica. */
 export const textoDias = (dias) => {
   if (dias === null || dias === undefined) return null;

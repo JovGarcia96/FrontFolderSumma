@@ -5,10 +5,12 @@ import toast from 'react-hot-toast';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
 import Error404 from '../error404/error404';
+import ModalDocumentoVencido from '../ui/modal-documento-vencido';
 import { 
   ArrowLeft,
   Plus,
   Search,
+  CalendarClock,
   Filter,
   Grid3X3,
   List,
@@ -147,6 +149,22 @@ const COLOR_TOGGLE = {
   indigo: 'peer-checked:bg-indigo-600 peer-focus:ring-indigo-300',
 };
 
+/** Icono en tono 600 para las cajas de permisos. */
+const COLOR_ICONO_600 = {
+  blue: 'text-blue-600', cyan: 'text-cyan-600', teal: 'text-teal-600',
+  purple: 'text-purple-600', green: 'text-green-600', orange: 'text-orange-600',
+  amber: 'text-amber-600', red: 'text-red-600', indigo: 'text-indigo-600',
+};
+
+/** Fondo y borde suave de cada caja de permiso. */
+const COLOR_CAJA = {
+  blue: 'bg-blue-50 border-blue-200', cyan: 'bg-cyan-50 border-cyan-200',
+  teal: 'bg-teal-50 border-teal-200', purple: 'bg-purple-50 border-purple-200',
+  green: 'bg-green-50 border-green-200', orange: 'bg-orange-50 border-orange-200',
+  amber: 'bg-amber-50 border-amber-200', red: 'bg-red-50 border-red-200',
+  indigo: 'bg-indigo-50 border-indigo-200',
+};
+
 /** Traduce los toggles de la interfaz a los flags granulares que espera la API. */
 const flagsDesdePermisos = (permisos = PERMISOS_VACIOS) => {
   const ver = Boolean(permisos.canView || permisos.canRead || permisos.canDownload || permisos.canPrint);
@@ -227,6 +245,16 @@ const construirDocumento = (requerido, registro, carpeta, archivos) => {
     tamano: Number(registro?.tamanoArchivo || 0),
     subidoPor: registro?.subidoPor || '',
     fechaSubida: registro?.fechaSubida || '',
+    fechaVencimiento: registro?.fechaVencimiento || '',
+    diasParaVencer: registro?.diasParaVencer ?? null,
+    vencido:
+      registro?.diasParaVencer != null
+        ? Number(registro.diasParaVencer) < 0
+        : Boolean(registro?.vencido),
+    porVencer:
+      registro?.diasParaVencer != null
+        ? Number(registro.diasParaVencer) >= 0 && Number(registro.diasParaVencer) <= 30
+        : Boolean(registro?.porVencer),
     keywords: palabrasClave(requerido.nombre),
     ...iconoRequisito(requerido.nombre),
   };
@@ -336,20 +364,20 @@ const adjuntarArchivoADocumento = async ({ carpeta, documento, archivo, onProgre
 
   if (documento.documentoId) {
     try {
-      await tramitesService.actualizar(documento.documentoId, datos);
-      return subida;
+      const tramite = await tramitesService.actualizar(documento.documentoId, datos);
+      return { subida, tramite };
     } catch (error) {
       // El registro se dio de baja: se crea uno nuevo para el mismo requisito.
       if (error?.status !== 404) throw error;
     }
   }
 
-  await tramitesService.crear({
+  const tramite = await tramitesService.crear({
     carpetaId: carpeta.id,
     documentoRequeridoId: documento.requeridoId ?? documento.id,
     ...datos,
   });
-  return subida;
+  return { subida, tramite };
 };
 
 // ==================== COMPONENTE PARA GRID DE SUBIDA DE DOCUMENTOS ====================
@@ -586,13 +614,29 @@ const DocumentUploadGrid = ({
 
                 {/* Contenido según tipo */}
                 {document.type === 'text' ? (
-                  <input
-                    type="text"
-                    placeholder={`Ingresa tu ${document.name.toLowerCase()}`}
-                    value={getTextFieldValue(document)}
-                    onChange={(e) => handleTextFieldChange(document, e.target.value)}
-                    className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-3 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
-                  />
+                  <>
+                    <input
+                      type={document.name.includes('Correo') ? 'email' : 'tel'}
+                      inputMode={document.name.includes('Correo') ? 'email' : 'numeric'}
+                      maxLength={document.name.includes('Correo') ? 120 : 10}
+                      autoComplete={document.name.includes('Correo') ? 'email' : 'tel'}
+                      aria-label={document.name}
+                      placeholder={document.name.includes('Correo') ? 'nombre@correo.com' : '10 dígitos'}
+                      value={getTextFieldValue(document)}
+                      onChange={(e) => {
+                        const valor = document.name.includes('Correo')
+                          ? e.target.value
+                          : e.target.value.replace(/\D/g, '').slice(0, 10);
+                        handleTextFieldChange(document, valor);
+                      }}
+                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-1 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                    />
+                    <p className="text-[11px] text-gray-500 mb-3">
+                      {document.name.includes('Correo')
+                        ? 'Formato: nombre@dominio.com'
+                        : 'Exactamente 10 dígitos, sin espacios'}
+                    </p>
+                  </>
                 ) : (
                   <>
                     {uploadedFile ? (
@@ -1010,6 +1054,9 @@ const TramitesNotariales = () => {
 
   // Estado para agregar un usuario del directorio a los permisos de la carpeta
   const [showAddUserModal, setShowAddUserModal] = useState(false);
+  // Aviso de documentos vencidos (modal) y carpetas ya avisadas en esta sesión.
+  const [avisoVencidos, setAvisoVencidos] = useState(null);
+  const carpetasAvisadas = useRef(new Set());
   const [newUserData, setNewUserData] = useState({
     usuarioId: null,
     busqueda: '',
@@ -1111,6 +1158,23 @@ const TramitesNotariales = () => {
       return;
     }
 
+    // Validación local antes de enviar: teléfono de 10 dígitos y correo con formato.
+    const invalido = pendientes.find((doc) => {
+      const valor = (textFieldValues[`${selectedFolder.id}-${doc.id}`] ?? '').trim();
+      if (doc.name.includes('Correo')) {
+        return !/^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/.test(valor);
+      }
+      return !/^\d{10}$/.test(valor);
+    });
+    if (invalido) {
+      toast.error(
+        invalido.name.includes('Correo')
+          ? 'El correo electrónico no tiene un formato válido.'
+          : 'El teléfono debe tener exactamente 10 dígitos (solo números).'
+      );
+      return;
+    }
+
     pendientes.forEach((doc) => {
       const valorTexto = textFieldValues[`${selectedFolder.id}-${doc.id}`] ?? '';
       guardarTexto.mutate(
@@ -1170,6 +1234,20 @@ const TramitesNotariales = () => {
     setSelectedSubfolderId(subfolder.id);
     setCurrentFolderId(parentFolder.id);
     setCurrentView('subfolder-detail');
+
+    // Mismo aviso que en la carpeta principal, ahora con los documentos del checklist.
+    const vencidos = (subfolder.documents || []).filter((documento) => documento.vencido);
+    if (vencidos.length > 0 && !carpetasAvisadas.current.has(subfolder.id)) {
+      carpetasAvisadas.current.add(subfolder.id);
+      setAvisoVencidos({
+        contexto: subfolder.name || subfolder.nombre,
+        documentos: vencidos.map((documento) => ({
+          nombre: documento.name || documento.nombre,
+          fechaVencimiento: documento.fechaVencimiento,
+          diasParaVencer: documento.diasParaVencer,
+        })),
+      });
+    }
   };
 
   const goBackFromSubfolder = () => {
@@ -1887,6 +1965,20 @@ const TramitesNotariales = () => {
     setCurrentFolderId(folder.id);
     setCurrentView('folder-detail');
     setFolderPath([folder.id]);
+
+    // Si el expediente tiene documentos vencidos, se avisa una vez por carpeta.
+    const vencidos = (folder.documents || []).filter((documento) => documento.vencido);
+    if (vencidos.length > 0 && !carpetasAvisadas.current.has(folder.id)) {
+      carpetasAvisadas.current.add(folder.id);
+      setAvisoVencidos({
+        contexto: folder.name || folder.nombre,
+        documentos: vencidos.map((documento) => ({
+          nombre: documento.name || documento.nombre,
+          fechaVencimiento: documento.fechaVencimiento,
+          diasParaVencer: documento.diasParaVencer,
+        })),
+      });
+    }
   };
 
   // Función para volver a la vista anterior
@@ -2042,9 +2134,24 @@ const TramitesNotariales = () => {
         onProgress: (porcentaje) => setSubida({ clave, porcentaje }),
       },
       {
-        onSuccess: () => {
+        onSuccess: (resultado) => {
           toast.success(`"${file.name}" se adjuntó a ${document.name}`);
           setSubida(null);
+
+          // Si el OCR o la vigencia dejan el documento vencido, se avisa de inmediato.
+          const tramite = resultado?.tramite;
+          if (tramite?.vencido) {
+            setAvisoVencidos({
+              contexto: destino.name || destino.nombre,
+              documentos: [
+                {
+                  nombre: document.name,
+                  fechaVencimiento: tramite.fechaVencimiento,
+                  diasParaVencer: tramite.diasParaVencer,
+                },
+              ],
+            });
+          }
         },
         onError: (e) => {
           toast.error(e.message || 'No se pudo subir el documento');
@@ -2099,6 +2206,17 @@ const TramitesNotariales = () => {
   const handleSaveTextDocument = (carpeta, document, valorTexto) => {
     if (!carpeta || !valorTexto || !valorTexto.trim()) {
       toast.error('Capture el valor antes de guardar');
+      return;
+    }
+
+    const texto = valorTexto.trim();
+    const nombre = (document?.name || document?.nombre || '').toLowerCase();
+    if (nombre.includes('correo') && !/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(texto)) {
+      toast.error('El correo electrónico no tiene un formato válido');
+      return;
+    }
+    if (nombre.includes('tel') && texto.replace(/\D/g, '').length !== 10) {
+      toast.error('El teléfono debe tener exactamente 10 dígitos');
       return;
     }
 
@@ -2609,7 +2727,7 @@ const TramitesNotariales = () => {
 
     return (
       <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-        <div className="bg-white rounded-lg max-w-md w-full">
+        <div className="bg-white rounded-lg max-w-3xl w-full max-h-[90vh] flex flex-col">
           {/* Header */}
           <div className="flex items-center justify-between p-6 border-b border-gray-200">
             <div className="flex items-center gap-3">
@@ -2627,7 +2745,7 @@ const TramitesNotariales = () => {
           </div>
 
           {/* Contenido */}
-          <div className="p-6 space-y-4">
+          <div className="flex-1 p-6 space-y-4 overflow-auto">
             <div>
               <label className="block text-sm font-medium text-gray-700 mb-2">
                 Buscar en el directorio *
@@ -2675,86 +2793,35 @@ const TramitesNotariales = () => {
               <label className="block text-sm font-medium text-gray-700 mb-3">
                 Permisos
               </label>
-              <div className="grid grid-cols-2 gap-3">
-                {/* Ver */}
-                <div className="flex items-center justify-between p-3 bg-blue-50 rounded-lg border border-blue-200">
-                  <div className="flex items-center gap-2">
-                    <Eye className="h-4 w-4 text-blue-600" />
-                    <span className="text-sm font-medium text-gray-900">Ver</span>
+              <div className="grid grid-cols-2 xl:grid-cols-3 gap-3">
+                {TOGGLES_PERMISOS.map(({ clave, etiqueta, Icono, color }) => (
+                  <div
+                    key={clave}
+                    className={`flex items-center justify-between p-3 rounded-lg border ${COLOR_CAJA[color]}`}
+                  >
+                    <div className="flex items-center gap-2">
+                      <Icono className={`h-4 w-4 ${COLOR_ICONO_600[color]}`} />
+                      <span className="text-sm font-medium text-gray-900">{etiqueta}</span>
+                    </div>
+                    <label className="relative inline-flex items-center cursor-pointer">
+                      <input
+                        type="checkbox"
+                        data-permiso={clave}
+                        checked={Boolean(newUserData.permissions?.[clave])}
+                        onChange={(e) =>
+                          setNewUserData((prev) => ({
+                            ...prev,
+                            permissions: { ...prev.permissions, [clave]: e.target.checked },
+                          }))
+                        }
+                        className="sr-only peer"
+                      />
+                      <div
+                        className={`w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all ${COLOR_TOGGLE[color]}`}
+                      ></div>
+                    </label>
                   </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={newUserData.permissions?.canView || false}
-                      onChange={(e) => setNewUserData({ 
-                        ...newUserData, 
-                        permissions: { ...newUserData.permissions, canView: e.target.checked }
-                      })}
-                      className="sr-only peer"
-                    />
-                    <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-blue-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-blue-600"></div>
-                  </label>
-                </div>
-
-                {/* Modificar */}
-                <div className="flex items-center justify-between p-3 bg-green-50 rounded-lg border border-green-200">
-                  <div className="flex items-center gap-2">
-                    <Edit className="h-4 w-4 text-green-600" />
-                    <span className="text-sm font-medium text-gray-900">Modificar</span>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={newUserData.permissions?.canEdit || false}
-                      onChange={(e) => setNewUserData({ 
-                        ...newUserData, 
-                        permissions: { ...newUserData.permissions, canEdit: e.target.checked }
-                      })}
-                      className="sr-only peer"
-                    />
-                    <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-green-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-green-600"></div>
-                  </label>
-                </div>
-
-                {/* Eliminar */}
-                <div className="flex items-center justify-between p-3 bg-red-50 rounded-lg border border-red-200">
-                  <div className="flex items-center gap-2">
-                    <Trash2 className="h-4 w-4 text-red-600" />
-                    <span className="text-sm font-medium text-gray-900">Eliminar</span>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={newUserData.permissions?.canDelete || false}
-                      onChange={(e) => setNewUserData({ 
-                        ...newUserData, 
-                        permissions: { ...newUserData.permissions, canDelete: e.target.checked }
-                      })}
-                      className="sr-only peer"
-                    />
-                    <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-red-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-red-600"></div>
-                  </label>
-                </div>
-
-                {/* Imprimir */}
-                <div className="flex items-center justify-between p-3 bg-purple-50 rounded-lg border border-purple-200">
-                  <div className="flex items-center gap-2">
-                    <Printer className="h-4 w-4 text-purple-600" />
-                    <span className="text-sm font-medium text-gray-900">Imprimir</span>
-                  </div>
-                  <label className="relative inline-flex items-center cursor-pointer">
-                    <input
-                      type="checkbox"
-                      checked={newUserData.permissions?.canPrint || false}
-                      onChange={(e) => setNewUserData({ 
-                        ...newUserData, 
-                        permissions: { ...newUserData.permissions, canPrint: e.target.checked }
-                      })}
-                      className="sr-only peer"
-                    />
-                    <div className="w-9 h-5 bg-gray-200 peer-focus:outline-none peer-focus:ring-4 peer-focus:ring-purple-300 rounded-full peer peer-checked:after:translate-x-full peer-checked:after:border-white after:content-[''] after:absolute after:top-[2px] after:left-[2px] after:bg-white after:border-gray-300 after:border after:rounded-full after:h-4 after:w-4 after:transition-all peer-checked:bg-purple-600"></div>
-                  </label>
-                </div>
+                ))}
               </div>
             </div>
           </div>
@@ -3026,6 +3093,13 @@ const TramitesNotariales = () => {
             </div>
           </div>
           <div className="flex items-center gap-3">
+            <button
+              onClick={() => setShowCreateSubfolderModal(true)}
+              className="flex items-center gap-2 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
+            >
+              <FolderPlus className="h-4 w-4" />
+              Nueva Subcarpeta
+            </button>
             <button 
               onClick={handleMassUpload}
               className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors"
@@ -3068,6 +3142,22 @@ const TramitesNotariales = () => {
                     <p className="text-sm text-gray-600">
                       {document.description}
                     </p>
+                    {document.fechaVencimiento && (
+                      <p
+                        className={`mt-1 inline-flex items-center gap-1 text-xs font-medium px-2 py-0.5 rounded-full border ${
+                          document.vencido
+                            ? 'bg-red-50 text-red-700 border-red-200'
+                            : document.porVencer
+                              ? 'bg-amber-50 text-amber-700 border-amber-200'
+                              : 'bg-green-50 text-green-700 border-green-200'
+                        }`}
+                      >
+                        <CalendarClock className="h-3 w-3" />
+                        {document.vencido
+                          ? `Vencido el ${new Date(document.fechaVencimiento).toLocaleDateString('es-MX')}`
+                          : `Vence el ${new Date(document.fechaVencimiento).toLocaleDateString('es-MX')}`}
+                      </p>
+                    )}
                     {uploadedFile && (
                       <div className="mt-2 p-2 bg-green-50 rounded text-xs text-green-700">
                         📄 {uploadedFile.name} ({(uploadedFile.size / 1024).toFixed(1)} KB)
@@ -3208,6 +3298,13 @@ const TramitesNotariales = () => {
               </div>
             </div>
           </div>
+          <button
+            onClick={() => setShowCreateSubfolderModal(true)}
+            className="flex items-center gap-2 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap"
+          >
+            <FolderPlus className="h-4 w-4" />
+            Nueva Subcarpeta
+          </button>
           <button 
             onClick={handleMassUpload}
             className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium"
@@ -3276,11 +3373,26 @@ const TramitesNotariales = () => {
                         <>
                           <input
                             type={document.name.includes('Correo') ? 'email' : 'tel'}
+                            inputMode={document.name.includes('Correo') ? 'email' : 'numeric'}
+                            maxLength={document.name.includes('Correo') ? 120 : 10}
+                            autoComplete={document.name.includes('Correo') ? 'email' : 'tel'}
+                            aria-label={document.name}
                             value={textFieldValues[fileKey] ?? document.valorTexto ?? ''}
-                            onChange={(e) => setTextFieldValues({ ...textFieldValues, [fileKey]: e.target.value })}
-                            placeholder={document.description}
+                            onChange={(e) => {
+                              // El teléfono solo acepta 10 dígitos; el correo, texto libre.
+                              const valor = document.name.includes('Correo')
+                                ? e.target.value
+                                : e.target.value.replace(/\D/g, '').slice(0, 10);
+                              setTextFieldValues({ ...textFieldValues, [fileKey]: valor });
+                            }}
+                            placeholder={document.name.includes('Correo') ? 'nombre@correo.com' : '10 dígitos'}
                             className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
                           />
+                          <p className="text-[11px] text-gray-500">
+                            {document.name.includes('Correo')
+                              ? 'Formato: nombre@dominio.com'
+                              : 'Exactamente 10 dígitos, sin espacios'}
+                          </p>
                         </>
                       ) : (
                         <>
@@ -4952,7 +5064,10 @@ const TramitesNotariales = () => {
           {currentView === 'folders' && activeTab === 'mis-archivos' && renderFoldersView()}
           {currentView === 'folders' && activeTab === 'compartidos' && renderSharedView()}
           {currentView === 'folders' && activeTab === 'recientes' && renderRecentView()}
-          {currentView === 'folder-detail' && renderFolderDetailWithSubfolders()}
+          {currentView === 'folder-detail' &&
+            (selectedFolder?.subfolders?.length
+              ? renderFolderDetailWithSubfolders()
+              : renderDocumentGrid())}
           {currentView === 'subfolder-detail' && renderSubfolderDetail()}
         </main>
 
@@ -4977,6 +5092,11 @@ const TramitesNotariales = () => {
       <ProgressModal />
       <AddUserModal />
       <StandaloneFilePreviewModal />
+      <ModalDocumentoVencido
+        documentos={avisoVencidos?.documentos || []}
+        contexto={avisoVencidos?.contexto}
+        onCerrar={() => setAvisoVencidos(null)}
+      />
       {renderMoveModal()}
       {renderDeleteModal()}
       {renderRenameModal()}

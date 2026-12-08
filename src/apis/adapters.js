@@ -459,6 +459,11 @@ export const adaptDocumentoTramite = (dto = {}) => ({
   rutaAzure: pick(dto, 'rutaAzure') || '',
   eliminada: booleano(pick(dto, 'eliminada')),
   fechaSubida: formatearFechaHora(pick(dto, 'fechaSubida')),
+  // Vigencia calculada por la API (OCR o vigencia del requisito).
+  fechaVencimiento: pick(dto, 'fechaVencimiento') || '',
+  diasParaVencer: dto.diasParaVencer ?? null,
+  vencido: booleano(pick(dto, 'vencido')),
+  porVencer: booleano(pick(dto, 'porVencer')),
   subidoPor: pick(dto, 'nombreSubidoPor') || '',
   fechaCreacion: formatearFechaHora(pick(dto, 'fechaCreacion')),
   fechaModificacion: formatearFechaHora(pick(dto, 'fechaModificacion')),

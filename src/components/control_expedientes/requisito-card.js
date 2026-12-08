@@ -17,6 +17,7 @@ import {
   estadoRequisito,
   estadoValidacion,
   textoDias,
+  textoVigencia,
 } from './constantes';
 
 /**
@@ -63,7 +64,7 @@ const RequisitoCard = ({ requisito, ocupado, onAnalizar, onValidar }) => {
             <p className="text-xs text-gray-500 mt-0.5">
               {requisito.obligatorio ? 'Obligatorio' : 'Opcional'}
               {requisito.tipoCampo === 'texto' ? ' · Dato de texto' : ' · Archivo'}
-              {requisito.vigenciaDias ? ` · Vigencia ${requisito.vigenciaDias} días` : ''}
+              {textoVigencia(requisito.vigenciaDias) ? ` · ${textoVigencia(requisito.vigenciaDias)}` : ''}
             </p>
           </div>
         </div>
