@@ -105,6 +105,16 @@ api.interceptors.response.use(
     const original = error.config;
     const status = error.response?.status;
 
+    // El backend avisa con 401 y codigo "sesion_inactiva" cuando corta la sesión
+    // por inactividad. No se intenta refrescar: se cierra y se explica el motivo.
+    if (status === 401 && error.response?.data?.codigo === 'sesion_inactiva') {
+      notificarExpiracion('inactividad');
+      throw toApiError(
+        error,
+        'Tu sesión se cerró por 10 minutos de inactividad. Inicia sesión de nuevo.'
+      );
+    }
+
     const puedeRenovar =
       status === 401 &&
       original &&

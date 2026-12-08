@@ -12,6 +12,7 @@ import tokenStorage from '../apis/localstorage';
 import authService from '../apis/services/auth';
 import { onSessionExpired } from '../apis/http';
 import { normalizarTexto } from '../utils/format';
+import ControlInactividad from '../components/layout/control-inactividad';
 
 /**
  * Contexto de sesión.
@@ -77,14 +78,19 @@ export const SessionProvider = ({ children }) => {
   // El cliente HTTP avisa cuando el refresh token ya no sirve.
   useEffect(
     () =>
-      onSessionExpired(() => {
+      onSessionExpired((motivo) => {
         tokenStorage.clear();
         queryClient.clear();
         setSesion(null);
         setEstado('anonimo');
         navigate('/login', {
           replace: true,
-          state: { motivo: 'Tu sesión expiró. Inicia sesión de nuevo.' },
+          state: {
+            motivo:
+              motivo === 'inactividad'
+                ? 'Tu sesión se cerró por 10 minutos de inactividad. Inicia sesión de nuevo.'
+                : 'Tu sesión expiró. Inicia sesión de nuevo.',
+          },
         });
       }),
     [navigate, queryClient]
@@ -111,10 +117,10 @@ export const SessionProvider = ({ children }) => {
   );
 
   const cerrarSesion = useCallback(
-    async ({ silencioso = false } = {}) => {
+    async ({ silencioso = false, motivo = 'manual' } = {}) => {
       const refreshToken = tokenStorage.getRefreshToken();
       try {
-        if (refreshToken) await authService.logout(refreshToken);
+        if (refreshToken) await authService.logout(refreshToken, motivo);
       } catch {
         // Si la API no responde, la sesión local se cierra igual.
       } finally {
@@ -205,7 +211,13 @@ export const SessionProvider = ({ children }) => {
     ]
   );
 
-  return <SessionContext.Provider value={valor}>{children}</SessionContext.Provider>;
+  return (
+    <SessionContext.Provider value={valor}>
+      {children}
+      {/* Cierra la sesión tras 10 minutos sin uso (misma regla que el backend). */}
+      <ControlInactividad />
+    </SessionContext.Provider>
+  );
 };
 
 export const useSession = () => {

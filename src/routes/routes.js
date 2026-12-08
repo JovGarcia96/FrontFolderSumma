@@ -13,6 +13,7 @@ import Notificaciones from '../components/notificacionesdata/notificaciones';
 import MisArchivos from '../components/mis_archivos/mis-archivos';
 import CambioPassword from '../components/cambio-password/cambio-password';
 import ControlExpedientes from '../components/control_expedientes/control-expedientes';
+import Sesiones from '../components/sesiones/sesiones';
 
 /**
  * Rutas de la aplicación.
@@ -110,6 +111,14 @@ const routes = [
     Component: MisArchivos,
     title: 'Mis archivos',
     permiso: 'mis-archivos',
+  },
+  {
+    // Solo super administradores (nivel de acceso 1). El backend responde 403
+    // a cualquier otro nivel aunque llegue a la URL.
+    path: '/sesiones',
+    Component: Sesiones,
+    title: 'Sesiones de usuarios',
+    soloSuperAdmin: true,
   },
 ];
 

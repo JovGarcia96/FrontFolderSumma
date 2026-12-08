@@ -17,6 +17,7 @@ import {
   Smartphone,
   Globe,
   ClipboardList,
+  Activity,
 } from 'lucide-react';
 import { useSession } from '../../context/SessionContext';
 import { iniciales, urlAvatar } from '../../utils/format';
@@ -33,7 +34,7 @@ const Sidebar = () => {
   const [isCollapsed, setIsCollapsed] = useState(false);
   const navigate = useNavigate();
   const location = useLocation();
-  const { usuario, hasPermiso } = useSession();
+  const { usuario, hasPermiso, esAdministrador } = useSession();
   const fotoPerfil = urlAvatar(usuario?.avatar);
 
   const isActiveRoute = (path, tab = null) => {
@@ -153,12 +154,24 @@ const Sidebar = () => {
       permiso: 'enviar-notificaciones',
       active: isActiveRoute('/notificaciones'),
     },
+    {
+      // Solo super administradores: monitoreo de todas las sesiones.
+      icon: Activity,
+      label: 'Sesiones',
+      path: '/sesiones',
+      permiso: 'panel-control',
+      soloAdmin: true,
+      active: isActiveRoute('/sesiones'),
+    },
   ];
 
   const visiblesPrincipales = useMemo(
-    () => menuItems.filter((item) => hasPermiso(item.permiso)),
+    () =>
+      menuItems.filter(
+        (item) => hasPermiso(item.permiso) && (!item.soloAdmin || esAdministrador)
+      ),
     // eslint-disable-next-line react-hooks/exhaustive-deps
-    [menuItems, hasPermiso, location.pathname, location.search]
+    [menuItems, hasPermiso, esAdministrador, location.pathname, location.search]
   );
 
   const visiblesModulos = useMemo(

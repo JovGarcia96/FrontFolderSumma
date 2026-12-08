@@ -12,7 +12,7 @@ const Navigation = () => (
   <>
   <SinConexion />
   <Routes>
-    {routes.map(({ path, Component, publica, permiso }) => (
+    {routes.map(({ path, Component, publica, permiso, soloSuperAdmin }) => (
       <Route
         key={path}
         path={path}
@@ -20,7 +20,7 @@ const Navigation = () => (
           publica ? (
             <Component />
           ) : (
-            <ProtectedRoute permiso={permiso}>
+            <ProtectedRoute permiso={permiso} soloSuperAdmin={soloSuperAdmin}>
               <Component />
             </ProtectedRoute>
           )

@@ -54,6 +54,12 @@ export const endpoints = {
     cerrarSesiones: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}/sesiones`,
   },
 
+  sesiones: {
+    // Monitoreo para super administradores: lista paginada y cierre forzado.
+    list: (filtros) => `${API}/Sesiones${query(filtros)}`,
+    cerrar: (sesionId) => `${API}/Sesiones/${id(sesionId)}`,
+  },
+
   permisos: {
     list: (filtros) => `${API}/Permisos${query(filtros)}`,
     arbol: `${API}/Permisos/arbol`,

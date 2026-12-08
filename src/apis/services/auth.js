@@ -36,9 +36,14 @@ export const authService = {
     return data;
   },
 
-  async logout(refreshToken) {
+  /**
+   * Cierra la sesión. `motivo` permite distinguir el cierre manual del cierre
+   * por inactividad en el módulo de sesiones.
+   */
+  async logout(refreshToken, motivo = 'manual') {
     const { data } = await api.post(endpoints.auth.logout, {
       refreshToken: refreshToken || null,
+      motivo,
     });
     return data;
   },

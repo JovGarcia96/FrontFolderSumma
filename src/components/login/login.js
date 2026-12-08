@@ -227,7 +227,15 @@ const Login = () => {
   }, [autenticado, requiereCambioPassword, navigate]);
 
   // Mensaje enviado por ProtectedRoute o por el cierre de sesión automático.
+  // El cierre por inactividad además deja el texto en sessionStorage, porque la
+  // redirección de ProtectedRoute puede reemplazar el state de react-router.
   useEffect(() => {
+    const guardado = window.sessionStorage.getItem('findrive_motivo_login');
+    if (guardado) {
+      window.sessionStorage.removeItem('findrive_motivo_login');
+      toast.error(guardado);
+      return;
+    }
     if (location.state?.motivo) {
       toast.error(location.state.motivo);
       navigate(location.pathname, { replace: true, state: {} });
