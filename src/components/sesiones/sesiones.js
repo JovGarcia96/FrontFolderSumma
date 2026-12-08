@@ -50,11 +50,19 @@ const DURACION = (minutos) => {
   return `${horas} h ${String(resto).padStart(2, '0')} min`;
 };
 
+// Formato compacto para la tabla: "08/12 · 18:41". La fecha completa queda en el title.
+const CORTO = (valor) => {
+  if (!valor) return '—';
+  const fecha = new Date(valor);
+  if (Number.isNaN(fecha.getTime())) return '—';
+  return `${fecha.toLocaleDateString('es-MX', { day: '2-digit', month: '2-digit' })} · ${fecha.toLocaleTimeString('es-MX', { hour: '2-digit', minute: '2-digit' })}`;
+};
+
 const MOTIVOS = {
   manual: { texto: 'Cerró sesión', clase: 'bg-gray-100 text-gray-700' },
-  inactividad: { texto: 'Por inactividad', clase: 'bg-amber-100 text-amber-800' },
-  administrador: { texto: 'Cierre del administrador', clase: 'bg-rose-100 text-rose-700' },
-  renovacion: { texto: 'Token renovado', clase: 'bg-slate-100 text-slate-700' },
+  inactividad: { texto: 'Inactividad', clase: 'bg-amber-100 text-amber-800' },
+  administrador: { texto: 'Admin', clase: 'bg-rose-100 text-rose-700' },
+  renovacion: { texto: 'Renovado', clase: 'bg-slate-100 text-slate-700' },
 };
 
 const IconoDispositivo = ({ dispositivo }) => {
@@ -287,21 +295,21 @@ const Sesiones = () => {
                   <thead className="bg-gray-50">
                     <tr>
                       {[
-                        'Usuario',
-                        'Conexión',
-                        'Última actividad',
-                        'Cierre',
-                        'Duración',
-                        'Dispositivo',
-                        'Ubicación',
-                        'IP',
-                        'Estado',
-                        '',
-                      ].map((titulo) => (
+                        { titulo: 'Usuario' },
+                        { titulo: 'Conexión' },
+                        { titulo: 'Última actividad' },
+                        { titulo: 'Cierre' },
+                        { titulo: 'Duración' },
+                        { titulo: 'Dispositivo' },
+                        { titulo: 'Ubicación' },
+                        // La IP se oculta en pantallas angostas para no cortar la ubicación.
+                        { titulo: 'IP', clase: 'hidden 2xl:table-cell' },
+                        { titulo: 'Estado' },
+                      ].map(({ titulo, clase = '' }) => (
                         <th
-                          key={titulo}
+                          key={titulo || 'acciones'}
                           scope="col"
-                          className="whitespace-nowrap px-4 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500"
+                          className={`whitespace-nowrap px-2.5 py-3 text-left text-xs font-semibold uppercase tracking-wide text-gray-500 ${clase}`}
                         >
                           {titulo}
                         </th>
@@ -311,26 +319,40 @@ const Sesiones = () => {
                   <tbody className="divide-y divide-gray-100">
                     {filas.map((fila) => (
                       <tr key={fila.id} className="hover:bg-gray-50" data-testid={`sesion-${fila.id}`}>
-                        <td className="whitespace-nowrap px-4 py-3">
+                        <td className="whitespace-nowrap px-2.5 py-3">
                           <div className="font-medium text-gray-900">{fila.usuario}</div>
-                          <div className="text-xs text-gray-500">
+                          <div
+                            className="max-w-[190px] truncate text-xs text-gray-500"
+                            title={`${fila.nombreCompleto}${fila.nivelAcceso ? ` · ${fila.nivelAcceso}` : ''}`}
+                          >
                             {fila.nombreCompleto}
                             {fila.nivelAcceso ? ` · ${fila.nivelAcceso}` : ''}
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-gray-700">
-                          {formatearFechaHora(fila.fechaInicio)}
+                        <td
+                          className="whitespace-nowrap px-2.5 py-3 text-gray-700"
+                          title={formatearFechaHora(fila.fechaInicio)}
+                          data-testid={`conexion-${fila.id}`}
+                        >
+                          {CORTO(fila.fechaInicio)}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-gray-700">
-                          {fila.activa ? formatearFechaHora(fila.ultimaActividad) : '—'}
+                        <td
+                          className="whitespace-nowrap px-2.5 py-3 text-gray-700"
+                          title={formatearFechaHora(fila.ultimaActividad)}
+                        >
+                          {fila.activa ? CORTO(fila.ultimaActividad) : '—'}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-gray-700">
-                          {fila.fechaCierre ? formatearFechaHora(fila.fechaCierre) : '—'}
+                        <td
+                          className="whitespace-nowrap px-2.5 py-3 text-gray-700"
+                          title={formatearFechaHora(fila.fechaCierre)}
+                          data-testid={`cierre-${fila.id}`}
+                        >
+                          {fila.fechaCierre ? CORTO(fila.fechaCierre) : '—'}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-gray-700">
+                        <td className="whitespace-nowrap px-2.5 py-3 text-gray-700">
                           {DURACION(fila.duracionMinutos)}
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3">
+                        <td className="whitespace-nowrap px-2.5 py-3">
                           <div className="flex items-center gap-2 text-gray-700">
                             <IconoDispositivo dispositivo={fila.dispositivo} />
                             <div>
@@ -343,48 +365,49 @@ const Sesiones = () => {
                             </div>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3">
+                        <td className="whitespace-nowrap px-2.5 py-3">
                           <div className="flex items-center gap-1 text-gray-700">
                             <MapPin className="h-3.5 w-3.5 text-gray-400" />
-                            <span className="max-w-[180px] truncate" title={fila.ubicacion || ''}>
+                            <span className="max-w-[140px] truncate" title={fila.ubicacion || ''}>
                               {fila.ubicacion || 'No disponible'}
                             </span>
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3">
+                        <td className="hidden whitespace-nowrap px-3 py-3 2xl:table-cell">
                           <div className="flex items-center gap-1 text-xs text-gray-500">
                             <Globe2 className="h-3.5 w-3.5 text-gray-400" />
                             {fila.ip || '—'}
                           </div>
                         </td>
-                        <td className="whitespace-nowrap px-4 py-3">
-                          {fila.activa ? (
-                            <span className="inline-flex items-center gap-1.5 rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800">
-                              <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
-                              En línea
-                            </span>
-                          ) : (
-                            <span
-                              className={`inline-flex rounded-full px-2.5 py-0.5 text-xs font-medium ${
-                                fila.motivo?.clase || 'bg-gray-100 text-gray-700'
-                              }`}
-                            >
-                              {fila.motivo?.texto || 'Cerrada'}
-                            </span>
-                          )}
-                        </td>
-                        <td className="whitespace-nowrap px-4 py-3 text-right">
-                          {fila.activa && !fila.esUnoMismo && (
-                            <button
-                              type="button"
-                              onClick={() => setPorCerrar(fila)}
-                              className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2.5 py-1 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50"
-                              title="Cerrar esta sesión"
-                            >
-                              <LogOut className="h-3.5 w-3.5" />
-                              Cerrar
-                            </button>
-                          )}
+                        <td className="whitespace-nowrap px-2.5 py-3">
+                          <div className="flex flex-col items-start gap-1">
+                            {fila.activa ? (
+                              <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-800">
+                                <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
+                                En línea
+                              </span>
+                            ) : (
+                              <span
+                                title={fila.motivo?.texto || 'Cerrada'}
+                                className={`inline-flex rounded-full px-1.5 py-0.5 text-xs font-medium ${
+                                  fila.motivo?.clase || 'bg-gray-100 text-gray-700'
+                                }`}
+                              >
+                                {fila.motivo?.texto || 'Cerrada'}
+                              </span>
+                            )}
+                            {fila.activa && !fila.esUnoMismo && (
+                              <button
+                                type="button"
+                                onClick={() => setPorCerrar(fila)}
+                                className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-0.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50"
+                                title="Cerrar esta sesión"
+                              >
+                                <LogOut className="h-3 w-3" />
+                                Cerrar
+                              </button>
+                            )}
+                          </div>
                         </td>
                       </tr>
                     ))}
