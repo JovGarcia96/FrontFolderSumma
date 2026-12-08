@@ -1,0 +1,21 @@
+{
+  "files": {
+    "main.css": "/FrontFolderSumma/static/css/main.c9b30801.css",
+    "main.js": "/FrontFolderSumma/static/js/main.402dc636.js",
+    "static/media/scotiabank.png": "/FrontFolderSumma/static/media/scotiabank.fce3504fb77f16f3a2b8.png",
+    "static/media/hsbc.jpg": "/FrontFolderSumma/static/media/hsbc.71696e75d6ba2e5cd436.jpg",
+    "static/media/banorte.png": "/FrontFolderSumma/static/media/banorte.1fa6d0974b3c97750333.png",
+    "static/media/logo.png": "/FrontFolderSumma/static/media/logo.8eee9d6b5bc1be41ee2c.png",
+    "static/media/bancoazteca.png": "/FrontFolderSumma/static/media/bancoazteca.09003b78aed05fcd819a.png",
+    "static/media/santander.jpg": "/FrontFolderSumma/static/media/santander.e1251a970eb7ee781038.jpg",
+    "static/media/logo_banbajio.webp": "/FrontFolderSumma/static/media/logo_banbajio.3aadfd10a9ec9bb8010b.webp",
+    "static/media/fondeadora.webp": "/FrontFolderSumma/static/media/fondeadora.536b46916e8a6fd6092b.webp",
+    "static/media/bbva.webp": "/FrontFolderSumma/static/media/bbva.de8b48f736d8d785518d.webp",
+    "static/media/banregio.webp": "/FrontFolderSumma/static/media/banregio.516098a1e49a25ac3a77.webp",
+    "index.html": "/FrontFolderSumma/index.html"
+  },
+  "entrypoints": [
+    "static/css/main.c9b30801.css",
+    "static/js/main.402dc636.js"
+  ]
+}
