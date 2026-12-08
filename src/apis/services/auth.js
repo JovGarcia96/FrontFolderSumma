@@ -1,5 +1,6 @@
 import api, { apiSinSesion } from '../http';
 import endpoints from '../endpoints';
+import { toApiError } from '../errors';
 
 /**
  * Servicio de sesión. La contraseña viaja una sola vez, en el cuerpo del login,
@@ -11,12 +12,18 @@ export const authService = {
    * @returns {Promise<{token, refreshToken, expiraEn, usuario, permisos, permisosRecurso}>}
    */
   async login(usuario, contrasena) {
-    const { data } = await apiSinSesion.post(endpoints.auth.login, {
-      usuario: usuario.trim(),
-      // La contraseña NO se recorta: los espacios pueden ser parte válida.
-      contrasena,
-    });
-    return data;
+    try {
+      const { data } = await apiSinSesion.post(endpoints.auth.login, {
+        usuario: usuario.trim(),
+        // La contraseña NO se recorta: los espacios pueden ser parte válida.
+        contrasena,
+      });
+      return data;
+    } catch (error) {
+      // El login no pasa por los interceptores: aquí se conserva el código
+      // (por ejemplo "usuario_bloqueado") para mostrar el modal correcto.
+      throw toApiError(error, 'Usuario y/o contraseña inválidos.');
+    }
   },
 
   /**

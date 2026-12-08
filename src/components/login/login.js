@@ -14,6 +14,7 @@ import {
   Lock,
   ArrowRight,
   X,
+  ShieldAlert,
 } from 'lucide-react';
 import { toast, Toaster } from "react-hot-toast";
 
@@ -218,6 +219,8 @@ const Login = () => {
   // El portal no expone autorrecuperación: el administrador restablece la contraseña
   // desde Panel de Control y entrega una temporal. El botón explica ese flujo.
   const [showRecovery, setShowRecovery] = useState(false);
+  // Aviso de cuenta bloqueada por un administrador (modal, no toast).
+  const [bloqueo, setBloqueo] = useState(null);
 
   // Si la sesión sigue vigente, no tiene sentido mostrar el formulario.
   useEffect(() => {
@@ -287,6 +290,13 @@ const Login = () => {
       const destino = location.state?.desde?.pathname || '/dashboard';
       navigate(destino, { replace: true });
     } catch (error) {
+      // Bloqueo hecho por un administrador: solo se muestra el modal de aviso.
+      if (error?.codigo === 'usuario_bloqueado') {
+        setBloqueo(error.message);
+        setFormData((prev) => ({ ...prev, password: '' }));
+        setErrors((prev) => ({ ...prev, password: '' }));
+        return;
+      }
       // El backend distingue cuenta bloqueada, inactiva y credenciales inválidas.
       const mensaje =
         error instanceof ApiError
@@ -520,6 +530,34 @@ const Login = () => {
                   Entendido
                 </Button>
               </div>
+            </div>
+          </div>
+        )}
+
+        {/* Cuenta bloqueada por un administrador */}
+        {bloqueo && (
+          <div
+            className="fixed inset-0 z-[120] flex items-center justify-center bg-black/60 p-4"
+            role="alertdialog"
+            aria-modal="true"
+            data-testid="modal-bloqueado"
+          >
+            <div className="w-full max-w-md rounded-2xl bg-white p-6 shadow-2xl text-center">
+              <div className="mx-auto mb-4 flex h-12 w-12 items-center justify-center rounded-full bg-rose-100">
+                <ShieldAlert className="h-6 w-6 text-rose-600" />
+              </div>
+              <h2 className="mb-2 text-lg font-semibold text-gray-900">Usuario bloqueado</h2>
+              <p className="text-sm text-gray-600">{bloqueo}</p>
+              <p className="mt-3 text-xs text-gray-500">
+                Si crees que es un error, comunícate con el administrador del portal.
+              </p>
+              <button
+                type="button"
+                onClick={() => setBloqueo(null)}
+                className="mt-6 w-full rounded-lg bg-blue-600 px-4 py-2 text-sm font-medium text-white transition-colors hover:bg-blue-700"
+              >
+                Entendido
+              </button>
             </div>
           </div>
         )}

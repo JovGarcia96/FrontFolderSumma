@@ -4,6 +4,7 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
   ArrowLeft,
+  Ban,
   ChevronLeft,
   ChevronRight,
   Clock,
@@ -26,6 +27,7 @@ import Sidebar from '../layout/sidebar';
 import Footer from '../layout/footer';
 import { useSession } from '../../context/SessionContext';
 import sesionesService from '../../apis/services/sesiones';
+import usuariosService from '../../apis/services/usuarios';
 import { formatearFechaHora } from '../../utils/format';
 
 /**
@@ -90,13 +92,14 @@ const Tarjeta = ({ icono: Icono, etiqueta, valor, detalle, tono }) => (
 const Sesiones = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { usuario } = useSession();
+  const { usuario, cerrarSesion } = useSession();
   const [buscar, setBuscar] = useState('');
   const [texto, setTexto] = useState('');
   const [estado, setEstado] = useState('todas');
   const [pagina, setPagina] = useState(1);
-  const [porCerrar, setPorCerrar] = useState(null);
-  const [cerrando, setCerrando] = useState(false);
+  // Acción pendiente de confirmar: { tipo: 'cerrar' | 'bloquear', fila }.
+  const [confirmacion, setConfirmacion] = useState(null);
+  const [procesando, setProcesando] = useState(false);
 
   // La búsqueda espera 350 ms para no pedir en cada tecla.
   useEffect(() => {
@@ -127,18 +130,44 @@ const Sesiones = () => {
       })
     : '—';
 
-  const cerrarSesion = async () => {
-    if (!porCerrar) return;
-    setCerrando(true);
+  const confirmarAccion = async () => {
+    if (!confirmacion) return;
+    const { tipo, fila } = confirmacion;
+    setProcesando(true);
     try {
-      await sesionesService.cerrar(porCerrar.id);
-      toast.success(`Sesión de ${porCerrar.usuario} cerrada.`);
-      setPorCerrar(null);
-      queryClient.invalidateQueries({ queryKey: ['sesiones'] });
+      if (tipo === 'cerrar') {
+        await sesionesService.cerrar(fila.id);
+        setConfirmacion(null);
+        if (fila.esUnoMismo) {
+          // Cerrar la propia sesión equivale a salir: se limpia el token y al login.
+          // El motivo se guarda en sessionStorage porque la redirección de
+          // ProtectedRoute reemplaza el state de react-router.
+          window.sessionStorage.setItem(
+            'findrive_motivo_login',
+            'Cerraste tu propia sesión. Inicia sesión de nuevo.'
+          );
+          await cerrarSesion({ silencioso: true });
+          navigate('/login', {
+            replace: true,
+            state: { motivo: 'Cerraste tu propia sesión. Inicia sesión de nuevo.' },
+          });
+          return;
+        }
+        toast.success(`Sesión de ${fila.usuario} cerrada.`);
+        queryClient.invalidateQueries({ queryKey: ['sesiones'] });
+      } else {
+        await usuariosService.bloquear(fila.usuarioId);
+        setConfirmacion(null);
+        toast.success(`Usuario ${fila.usuario} bloqueado. No podrá entrar al portal.`);
+        queryClient.invalidateQueries({ queryKey: ['sesiones'] });
+      }
     } catch (error) {
-      toast.error(error?.mensaje || 'No se pudo cerrar la sesión.');
+      toast.error(
+        error?.mensaje ||
+          (tipo === 'cerrar' ? 'No se pudo cerrar la sesión.' : 'No se pudo bloquear al usuario.')
+      );
     } finally {
-      setCerrando(false);
+      setProcesando(false);
     }
   };
 
@@ -320,7 +349,14 @@ const Sesiones = () => {
                     {filas.map((fila) => (
                       <tr key={fila.id} className="hover:bg-gray-50" data-testid={`sesion-${fila.id}`}>
                         <td className="whitespace-nowrap px-2.5 py-3">
-                          <div className="font-medium text-gray-900">{fila.usuario}</div>
+                          <div className="font-medium text-gray-900">
+                            {fila.usuario}
+                            {fila.esUnoMismo && (
+                              <span className="ml-1 rounded bg-blue-50 px-1 text-[10px] font-semibold uppercase text-blue-700">
+                                Tú
+                              </span>
+                            )}
+                          </div>
                           <div
                             className="max-w-[190px] truncate text-xs text-gray-500"
                             title={`${fila.nombreCompleto}${fila.nivelAcceso ? ` · ${fila.nivelAcceso}` : ''}`}
@@ -381,6 +417,15 @@ const Sesiones = () => {
                         </td>
                         <td className="whitespace-nowrap px-2.5 py-3">
                           <div className="flex flex-col items-start gap-1">
+                            {fila.bloqueado && (
+                              <span
+                                className="inline-flex items-center gap-1 rounded-full bg-rose-100 px-1.5 py-0.5 text-xs font-medium text-rose-700"
+                                title="La cuenta está bloqueada: no puede iniciar sesión"
+                              >
+                                <Ban className="h-3 w-3" />
+                                Bloqueado
+                              </span>
+                            )}
                             {fila.activa ? (
                               <span className="inline-flex items-center gap-1 rounded-full bg-emerald-100 px-1.5 py-0.5 text-xs font-medium text-emerald-800">
                                 <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-emerald-600" />
@@ -396,17 +441,30 @@ const Sesiones = () => {
                                 {fila.motivo?.texto || 'Cerrada'}
                               </span>
                             )}
-                            {fila.activa && !fila.esUnoMismo && (
-                              <button
-                                type="button"
-                                onClick={() => setPorCerrar(fila)}
-                                className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-0.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50"
-                                title="Cerrar esta sesión"
-                              >
-                                <LogOut className="h-3 w-3" />
-                                Cerrar
-                              </button>
-                            )}
+                            <div className="flex items-center gap-1">
+                              {fila.activa && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmacion({ tipo: 'cerrar', fila })}
+                                  className="inline-flex items-center gap-1 rounded-md border border-rose-200 px-2 py-0.5 text-xs font-medium text-rose-700 transition-colors hover:bg-rose-50"
+                                  title={fila.esUnoMismo ? 'Cerrar mi sesión' : 'Cerrar esta sesión'}
+                                >
+                                  <LogOut className="h-3 w-3" />
+                                  {fila.esUnoMismo ? 'Salir' : 'Cerrar'}
+                                </button>
+                              )}
+                              {!fila.esUnoMismo && !fila.bloqueado && (
+                                <button
+                                  type="button"
+                                  onClick={() => setConfirmacion({ tipo: 'bloquear', fila })}
+                                  className="inline-flex items-center gap-1 rounded-md border border-gray-300 px-2 py-0.5 text-xs font-medium text-gray-700 transition-colors hover:bg-gray-50"
+                                  title="Bloquear el acceso de este usuario"
+                                >
+                                  <Ban className="h-3 w-3" />
+                                  Bloquear
+                                </button>
+                              )}
+                            </div>
                           </div>
                         </td>
                       </tr>
@@ -451,30 +509,66 @@ const Sesiones = () => {
         <Footer />
       </div>
 
-      {porCerrar && (
+      {confirmacion && (
         <div className="fixed inset-0 z-[90] flex items-center justify-center bg-black/50 p-4">
           <div className="w-full max-w-sm rounded-xl bg-white p-6 shadow-xl">
-            <h2 className="mb-2 text-lg font-semibold text-gray-900">Cerrar sesión</h2>
-            <p className="mb-5 text-sm text-gray-600">
-              Se cerrará la sesión de <span className="font-medium">{porCerrar.usuario}</span> en{' '}
-              {porCerrar.dispositivo || 'su dispositivo'}. Tendrá que iniciar sesión de nuevo.
-            </p>
+            {confirmacion.tipo === 'cerrar' ? (
+              <>
+                <h2 className="mb-2 text-lg font-semibold text-gray-900">
+                  {confirmacion.fila.esUnoMismo ? 'Cerrar mi sesión' : 'Cerrar sesión'}
+                </h2>
+                <p className="mb-5 text-sm text-gray-600">
+                  {confirmacion.fila.esUnoMismo ? (
+                    <>
+                      Se cerrará <span className="font-medium">tu propia sesión</span> y volverás a la
+                      pantalla de inicio de sesión.
+                    </>
+                  ) : (
+                    <>
+                      Se cerrará la sesión de{' '}
+                      <span className="font-medium">{confirmacion.fila.usuario}</span> en{' '}
+                      {confirmacion.fila.dispositivo || 'su dispositivo'}. Tendrá que iniciar sesión de
+                      nuevo.
+                    </>
+                  )}
+                </p>
+              </>
+            ) : (
+              <>
+                <h2 className="mb-2 text-lg font-semibold text-gray-900">Bloquear usuario</h2>
+                <p className="mb-5 text-sm text-gray-600">
+                  <span className="font-medium">{confirmacion.fila.usuario}</span> no podrá entrar al
+                  portal y se cerrarán sus sesiones abiertas. Al intentar iniciar sesión verá el aviso
+                  para contactar a soporte técnico o al responsable de su área.
+                </p>
+              </>
+            )}
             <div className="flex justify-end gap-2">
               <button
                 type="button"
-                onClick={() => setPorCerrar(null)}
-                disabled={cerrando}
+                onClick={() => setConfirmacion(null)}
+                disabled={procesando}
                 className="rounded-lg border border-gray-300 px-4 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50 disabled:opacity-50"
               >
                 Cancelar
               </button>
               <button
                 type="button"
-                onClick={cerrarSesion}
-                disabled={cerrando}
-                className="rounded-lg bg-rose-600 px-4 py-2 text-sm font-medium text-white hover:bg-rose-700 disabled:opacity-50"
+                onClick={confirmarAccion}
+                disabled={procesando}
+                className={`rounded-lg px-4 py-2 text-sm font-medium text-white disabled:opacity-50 ${
+                  confirmacion.tipo === 'cerrar'
+                    ? 'bg-rose-600 hover:bg-rose-700'
+                    : 'bg-gray-900 hover:bg-black'
+                }`}
               >
-                {cerrando ? 'Cerrando…' : 'Cerrar sesión'}
+                {procesando
+                  ? 'Procesando…'
+                  : confirmacion.tipo === 'cerrar'
+                  ? confirmacion.fila.esUnoMismo
+                    ? 'Cerrar mi sesión'
+                    : 'Cerrar sesión'
+                  : 'Bloquear usuario'}
               </button>
             </div>
           </div>
