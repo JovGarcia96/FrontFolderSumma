@@ -33,6 +33,8 @@ export const endpoints = {
   usuarios: {
     list: (filtros) => `${API}/Usuarios${query(filtros)}`,
     directorio: (filtros) => `${API}/Usuarios/directorio${query(filtros)}`,
+    avatar: `${API}/Usuarios/avatar`,
+    avatarPublico: (nombre) => `${API}/Usuarios/avatar/${nombre}`,
     byId: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}`,
     create: `${API}/Usuarios`,
     update: (usuarioId) => `${API}/Usuarios/${id(usuarioId)}`,

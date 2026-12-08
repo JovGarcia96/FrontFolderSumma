@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
+import Footer from '../layout/footer';
 import { 
   Users,
   Shield,
@@ -3325,6 +3326,8 @@ const PanelControl = () => {
             </DialogContent>
           </Dialog>
         </main>
+
+        <Footer />
       </div>
     </div>
   );

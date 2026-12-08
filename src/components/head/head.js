@@ -8,18 +8,21 @@ import {
   User,
   LogOut,
   Settings,
-  ChevronDown,
   Loader2,
   FileText,
   Folder,
   X,
+  Camera,
+  Trash2,
 } from 'lucide-react';
 import { useSession } from '../../context/SessionContext';
 import { useBusqueda, useNotificaciones, useNotificacionesResumen } from '../../hooks/queries';
 import useApiMutation from '../../hooks/useApiMutation';
 import { notificacionesService } from '../../apis/services/notificaciones';
 import { adaptNotificacion } from '../../apis/adapters';
-import { iniciales } from '../../utils/format';
+import { iniciales, urlAvatar } from '../../utils/format';
+import { usuariosService } from '../../apis/services/usuarios';
+import toast from 'react-hot-toast';
 
 /**
  * Cabecera común.
@@ -33,7 +36,7 @@ import { iniciales } from '../../utils/format';
  */
 const Header = () => {
   const navigate = useNavigate();
-  const { usuario, cerrarSesion, esAdministrador, hasPermiso } = useSession();
+  const { usuario, cerrarSesion, esAdministrador, hasPermiso, actualizarUsuario } = useSession();
 
   // Tema claro/oscuro: se guarda en el navegador y se aplica al <html> para que
   // todo el sitio (no solo la cabecera) cambie de contraste.
@@ -49,9 +52,57 @@ const Header = () => {
   const [terminoDebounced, setTerminoDebounced] = useState('');
   const [buscadorAbierto, setBuscadorAbierto] = useState(false);
   const [panelNotificaciones, setPanelNotificaciones] = useState(false);
+  const [subiendoFoto, setSubiendoFoto] = useState(false);
   const userMenuRef = useRef(null);
   const buscadorRef = useRef(null);
   const notiRef = useRef(null);
+  const inputFotoRef = useRef(null);
+
+  const fotoPerfil = urlAvatar(usuario?.avatar);
+
+  /**
+   * Sube la foto de perfil elegida. Se valida en el cliente (PNG/JPG de hasta
+   * 2 MB) para dar el error al instante; el servidor vuelve a validar firma,
+   * extensión y tamaño.
+   */
+  const cambiarFoto = async (evento) => {
+    const archivo = evento.target.files?.[0];
+    evento.target.value = '';
+    if (!archivo) return;
+
+    if (!['image/png', 'image/jpeg'].includes(archivo.type)) {
+      toast.error('Elige una imagen PNG o JPG.');
+      return;
+    }
+    if (archivo.size > 2 * 1024 * 1024) {
+      toast.error('La foto no puede superar 2 MB.');
+      return;
+    }
+
+    setSubiendoFoto(true);
+    try {
+      const data = await usuariosService.subirAvatar(archivo);
+      actualizarUsuario({ avatar: data?.avatar || null });
+      toast.success(data?.mensaje || 'Foto de perfil actualizada.');
+    } catch (error) {
+      toast.error(error?.message || 'No fue posible subir la foto de perfil.');
+    } finally {
+      setSubiendoFoto(false);
+    }
+  };
+
+  const quitarFoto = async () => {
+    setSubiendoFoto(true);
+    try {
+      const data = await usuariosService.quitarAvatar();
+      actualizarUsuario({ avatar: data?.avatar || null });
+      toast.success(data?.mensaje || 'Foto de perfil eliminada.');
+    } catch (error) {
+      toast.error(error?.message || 'No fue posible quitar la foto de perfil.');
+    } finally {
+      setSubiendoFoto(false);
+    }
+  };
 
   const { data: resumenNotificaciones } = useNotificacionesResumen();
   const { data: bandeja } = useNotificaciones({ limite: 12 });
@@ -298,27 +349,59 @@ const Header = () => {
           <div className="relative" ref={userMenuRef}>
             <button
               onClick={() => setShowUserMenu((prev) => !prev)}
-              className="w-8 h-8 bg-gray-900 rounded-full flex items-center justify-center hover:bg-gray-800 transition-colors cursor-pointer group relative overflow-hidden"
+              className="group relative w-9 h-9 rounded-full p-[2px] bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 hover:shadow-lg hover:shadow-blue-500/30 transition-all cursor-pointer"
               title="Menú de usuario"
+              aria-label="Menú de usuario"
             >
-              {usuario?.avatar ? (
-                <img src={usuario.avatar} alt="" className="w-full h-full object-cover" />
-              ) : (
-                <>
-                  <User className="h-4 w-4 text-white" />
-                  <span className="sr-only">{usuario?.nombreCompleto}</span>
-                </>
-              )}
-              <ChevronDown className="h-3 w-3 text-white absolute -bottom-1 -right-1 opacity-0 group-hover:opacity-100 transition-opacity" />
+              <span className="avatar-interior flex w-full h-full items-center justify-center overflow-hidden rounded-full bg-gray-900 text-[11px] font-semibold text-white ring-2 ring-white">
+                {fotoPerfil ? (
+                  <img src={fotoPerfil} alt="Foto de perfil" className="w-full h-full object-cover" />
+                ) : (
+                  <span aria-hidden="true">{iniciales(usuario?.nombreCompleto || '') || <User className="h-4 w-4" />}</span>
+                )}
+              </span>
+              {/* Insignia de cámara: deja claro que la foto se puede cambiar */}
+              <span
+                className="avatar-camara absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 ring-2 ring-white group-hover:bg-blue-700 transition-colors"
+                aria-hidden="true"
+              >
+                {subiendoFoto ? (
+                  <Loader2 className="h-2.5 w-2.5 animate-spin text-white" />
+                ) : (
+                  <Camera className="h-2.5 w-2.5 text-white" />
+                )}
+              </span>
             </button>
+            <input
+              ref={inputFotoRef}
+              type="file"
+              accept="image/png,image/jpeg"
+              className="hidden"
+              onChange={cambiarFoto}
+              aria-label="Seleccionar foto de perfil"
+            />
 
             {showUserMenu && (
               <div className="absolute right-0 mt-2 w-56 bg-white rounded-lg shadow-lg border border-gray-200 py-2 z-50">
-                <div className="px-4 py-2 border-b border-gray-200 flex items-center gap-2">
-                  <div className="w-8 h-8 rounded-full bg-blue-100 flex items-center justify-center text-xs font-semibold text-blue-700">
-                    {iniciales(usuario?.nombreCompleto || '')}
-                  </div>
-                  <div className="min-w-0">
+                <div className="px-4 pb-3 pt-2 border-b border-gray-200 flex items-center gap-3">
+                  <button
+                    type="button"
+                    onClick={() => inputFotoRef.current?.click()}
+                    className="relative w-11 h-11 shrink-0 rounded-full p-[2px] bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 cursor-pointer"
+                    title="Cambiar foto de perfil"
+                  >
+                    <span className="flex w-full h-full items-center justify-center overflow-hidden rounded-full bg-gray-900 text-xs font-semibold text-white">
+                      {fotoPerfil ? (
+                        <img src={fotoPerfil} alt="Foto de perfil" className="w-full h-full object-cover" />
+                      ) : (
+                        iniciales(usuario?.nombreCompleto || '')
+                      )}
+                    </span>
+                    <span className="absolute -bottom-0.5 -right-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-blue-600 ring-2 ring-white">
+                      <Camera className="h-2.5 w-2.5 text-white" />
+                    </span>
+                  </button>
+                  <div className="min-w-0 flex-1">
                     <p className="text-sm font-semibold text-gray-900 truncate">
                       {usuario?.nombreCompleto || 'Usuario'}
                     </p>
@@ -328,6 +411,25 @@ const Header = () => {
                     <p className="text-[11px] text-blue-600">{usuario?.rol || ''}</p>
                   </div>
                 </div>
+
+                <button
+                  onClick={() => inputFotoRef.current?.click()}
+                  disabled={subiendoFoto}
+                  className="w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-wait"
+                >
+                  {subiendoFoto ? <Loader2 className="h-4 w-4 animate-spin" /> : <Camera className="h-4 w-4" />}
+                  {subiendoFoto ? 'Subiendo foto…' : 'Cambiar foto de perfil'}
+                </button>
+                {usuario?.avatar && (
+                  <button
+                    onClick={quitarFoto}
+                    disabled={subiendoFoto}
+                    className="w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 transition-colors flex items-center gap-2 disabled:opacity-60 disabled:cursor-wait"
+                  >
+                    <Trash2 className="h-4 w-4" />
+                    Quitar foto
+                  </button>
+                )}
 
                 {esAdministrador && (
                   <button

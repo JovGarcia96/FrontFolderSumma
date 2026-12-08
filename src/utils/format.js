@@ -4,6 +4,8 @@
  * presentan en español de México y se evita el clásico "Invalid Date".
  */
 
+import { API_BASE_URL } from '../apis/url';
+
 const ZONA = 'es-MX';
 
 export const aFecha = (valor) => {
@@ -110,3 +112,14 @@ export const normalizarTexto = (texto = '') =>
     .replace(/[\u0300-\u036f]/g, '')
     .toLowerCase()
     .trim();
+
+/**
+ * Dirección completa de una foto de perfil.
+ * El backend guarda una ruta relativa ("/api/Usuarios/avatar/…"); las fotos
+ * antiguas o externas pueden venir como URL absoluta y se devuelven tal cual.
+ */
+export const urlAvatar = (avatar) => {
+  if (!avatar) return null;
+  if (/^(https?:|data:|blob:)/i.test(avatar)) return avatar;
+  return `${API_BASE_URL}${avatar.startsWith('/') ? '' : '/'}${avatar}`;
+};

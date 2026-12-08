@@ -275,3 +275,12 @@ html.dark .tarjeta-bloqueada button:hover {
   background-color: #1f1f1f !important;
   color: #6b7280 !important;
 }
+
+/* Insignia de cámara del avatar: el anillo blanco no debe brillar en modo oscuro. */
+html.dark .avatar-camara {
+  box-shadow: 0 0 0 2px #0d0d0d !important;
+}
+
+html.dark .avatar-interior {
+  box-shadow: 0 0 0 2px #0d0d0d !important;
+}

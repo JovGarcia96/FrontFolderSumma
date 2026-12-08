@@ -1,5 +1,6 @@
 import api from '../http';
 import endpoints from '../endpoints';
+import { UPLOAD_TIMEOUT_MS } from '../url';
 
 /**
  * Usuarios (solo administrador) y directorio de usuarios.
@@ -25,6 +26,27 @@ export const usuariosService = {
 
   async obtener(usuarioId) {
     const { data } = await api.get(endpoints.usuarios.byId(usuarioId));
+    return data;
+  },
+
+  /**
+   * Cambia la foto de perfil del usuario autenticado (multipart, campo "Foto").
+   * Devuelve { avatar, mensaje }; `avatar` es la ruta relativa que se concatena
+   * con la dirección de la API para mostrarla.
+   */
+  async subirAvatar(archivo) {
+    const datos = new FormData();
+    datos.append('Foto', archivo);
+    const { data } = await api.post(endpoints.usuarios.avatar, datos, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: UPLOAD_TIMEOUT_MS,
+    });
+    return data;
+  },
+
+  /** Quita la foto de perfil y vuelve a mostrar las iniciales. */
+  async quitarAvatar() {
+    const { data } = await api.delete(endpoints.usuarios.avatar);
     return data;
   },
 

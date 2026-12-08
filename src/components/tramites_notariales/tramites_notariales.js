@@ -4,6 +4,7 @@ import * as XLSX from 'xlsx';
 import toast from 'react-hot-toast';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
+import Footer from '../layout/footer';
 import Error404 from '../error404/error404';
 import ModalDocumentoVencido from '../ui/modal-documento-vencido';
 import { 
@@ -5245,14 +5246,7 @@ const TramitesNotariales = () => {
         </main>
 
         {/* Footer */}
-        <footer className="h-12 bg-white border-t border-gray-200 flex items-center justify-between px-6">
-          <div className="text-xs text-gray-500">
-            © 2026 FinDrive. Todos los derechos reservados.
-          </div>
-          <div className="text-xs text-gray-500">
-            Sistema de gestión documental financiera
-          </div>
-        </footer>
+        <Footer />
       </div>
 
       {/* Modales */}

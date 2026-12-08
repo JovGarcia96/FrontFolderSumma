@@ -28,6 +28,7 @@ import {
 } from 'lucide-react';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
+import Footer from '../layout/footer';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { useSession } from '../../context/SessionContext';
 import { useActividad, useDashboardResumen, useConfiguraciones } from '../../hooks/queries';
@@ -556,14 +557,7 @@ const DashboardMain = () => {
           </Card>
         </main>
 
-        <footer className="h-12 bg-white border-t border-gray-200 flex items-center justify-between px-3">
-          <div className="text-xs text-gray-500">
-            © 2026 FinDrive. Todos los derechos reservados.
-          </div>
-          <div className="text-xs text-gray-500">
-            Sistema de gestión documental financiera
-          </div>
-        </footer>
+        <Footer />
       </div>
     </div>
   );

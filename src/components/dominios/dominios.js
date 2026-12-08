@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
+import Footer from '../layout/footer';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { 
   Plus, 
@@ -791,14 +792,7 @@ const Dominios = () => {
         </main>
 
         {/* Footer */}
-        <footer className="h-12 bg-white border-t border-gray-200 flex items-center justify-between px-3">
-          <div className="text-xs text-gray-500">
-            © 2025 FinDrive. Todos los derechos reservados.
-          </div>
-          <div className="text-xs text-gray-500">
-            Sistema de gestión documental financiera
-          </div>
-        </footer>
+        <Footer />
       </div>
 
       {/* Modal de Información de Dominio */}

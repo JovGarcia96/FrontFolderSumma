@@ -19,7 +19,7 @@ import {
   ClipboardList,
 } from 'lucide-react';
 import { useSession } from '../../context/SessionContext';
-import { iniciales } from '../../utils/format';
+import { iniciales, urlAvatar } from '../../utils/format';
 
 /**
  * Menú lateral.
@@ -34,6 +34,7 @@ const Sidebar = () => {
   const navigate = useNavigate();
   const location = useLocation();
   const { usuario, hasPermiso } = useSession();
+  const fotoPerfil = urlAvatar(usuario?.avatar);
 
   const isActiveRoute = (path, tab = null) => {
     if (tab) {
@@ -261,8 +262,14 @@ const Sidebar = () => {
       <div className="h-14 px-4 border-t border-gray-200 flex items-center">
         {!isCollapsed ? (
           <div className="flex items-center gap-3 w-full min-w-0">
-            <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center flex-shrink-0 text-xs font-medium text-blue-600">
-              {iniciales(usuario?.nombreCompleto || '')}
+            <div className="w-8 h-8 shrink-0 overflow-hidden rounded-full bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 p-[2px]">
+              <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-xs font-medium text-blue-600">
+                {fotoPerfil ? (
+                  <img src={fotoPerfil} alt="Foto de perfil" className="h-full w-full object-cover" />
+                ) : (
+                  iniciales(usuario?.nombreCompleto || '')
+                )}
+              </div>
             </div>
             <div className="flex-1 min-w-0">
               <p className="text-sm font-medium text-gray-900 truncate">
@@ -273,8 +280,14 @@ const Sidebar = () => {
           </div>
         ) : (
           <div className="flex justify-center w-full">
-            <div className="w-8 h-8 bg-gray-100 rounded-full flex items-center justify-center text-xs font-medium text-gray-600">
-              {iniciales(usuario?.nombreCompleto || '')}
+            <div className="w-8 h-8 overflow-hidden rounded-full bg-gradient-to-tr from-blue-600 via-indigo-500 to-cyan-400 p-[2px]">
+              <div className="flex h-full w-full items-center justify-center overflow-hidden rounded-full bg-white text-xs font-medium text-blue-600">
+                {fotoPerfil ? (
+                  <img src={fotoPerfil} alt="Foto de perfil" className="h-full w-full object-cover" />
+                ) : (
+                  iniciales(usuario?.nombreCompleto || '')
+                )}
+              </div>
             </div>
           </div>
         )}

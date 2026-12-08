@@ -128,6 +128,21 @@ export const SessionProvider = ({ children }) => {
     [navigate, queryClient]
   );
 
+  /**
+   * Actualiza datos del usuario en la sesión (por ejemplo la foto de perfil) sin
+   * volver a iniciar sesión: se guarda en el almacenamiento local y se notifica a
+   * todas las pantallas que leen `usuario`.
+   */
+  const actualizarUsuario = useCallback((cambios) => {
+    const actual = tokenStorage.get();
+    if (!actual || !cambios) return null;
+    const actualizada = tokenStorage.update({
+      user: { ...(actual.user || {}), ...cambios },
+    });
+    setSesion(actualizada);
+    return actualizada?.user || null;
+  }, []);
+
   // Se memoizan para que los callbacks y el value del contexto no cambien en cada render.
   const permisos = useMemo(() => sesion?.permissions || [], [sesion]);
   const permisosRecurso = useMemo(() => sesion?.permissionsResource || [], [sesion]);
@@ -172,6 +187,7 @@ export const SessionProvider = ({ children }) => {
       cerrarSesion,
       hasPermiso,
       hasPermisoRecurso,
+      actualizarUsuario,
     }),
     [
       sesion,
@@ -185,6 +201,7 @@ export const SessionProvider = ({ children }) => {
       cerrarSesion,
       hasPermiso,
       hasPermisoRecurso,
+      actualizarUsuario,
     ]
   );
 

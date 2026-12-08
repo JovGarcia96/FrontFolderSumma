@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
+import Footer from '../layout/footer';
 import { useExpediente, useTramitesResumen, useVencimientos } from '../../hooks/queries';
 import useApiMutation from '../../hooks/useApiMutation';
 import tramitesService from '../../apis/services/tramites';
@@ -467,6 +468,8 @@ const ControlExpedientes = () => {
             </>
           )}
         </main>
+
+        <Footer />
       </div>
 
       {compartirAbierto && (

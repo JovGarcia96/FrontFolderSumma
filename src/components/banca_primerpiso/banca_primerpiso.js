@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { useNavigate } from 'react-router-dom';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
+import Footer from '../layout/footer';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '../ui/card';
 import { 
   Plus, 
@@ -1785,6 +1786,8 @@ const BancaPrimerPiso = () => {
             )}
           </div>
         </main>
+
+        <Footer />
       </div>
 
       {/* Modal de Información del Banco */}
