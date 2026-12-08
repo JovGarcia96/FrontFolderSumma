@@ -682,9 +682,17 @@ const PanelControl = () => {
   const [modulosRolDialog, setModulosRolDialog] = useState({ open: false, rol: null });
   const [modulosRolForm, setModulosRolForm] = useState([]);
 
-  // Diálogo "Permisos" de un nivel de acceso (los niveles solo se listan aquí).
+  // Diálogo "Permisos" de un nivel de acceso.
   const [nivelDialog, setNivelDialog] = useState({ open: false, nivel: null });
   const [nivelPermisosForm, setNivelPermisosForm] = useState(PERMISOS_ARCHIVO_POR_DEFECTO);
+  // Diálogo "Nuevo nivel de acceso": crea el nivel y lo deja disponible en los desplegables.
+  const [nivelCrearDialog, setNivelCrearDialog] = useState(false);
+  const [nivelCrearForm, setNivelCrearForm] = useState({
+    nombre: '',
+    numeroNivel: '',
+    descripcion: '',
+    permisos: { ...PERMISOS_ARCHIVO_POR_DEFECTO },
+  });
 
   // Diálogos del sistema
   const [estadoDialog, setEstadoDialog] = useState({ open: false, mode: 'crear', estado: null });
@@ -938,6 +946,12 @@ const PanelControl = () => {
     invalidate: [queryKeys.roles, queryKeys.permisos],
   });
 
+  // Alta de niveles de acceso: POST /api/NivelesAcesso (aparecen en los desplegables).
+  const crearNivel = useApiMutation(
+    (payload) => nivelesAccesoService.crear(payload),
+    { invalidate: [queryKeys.niveles] }
+  );
+
   // Permisos de archivo de un nivel de acceso: PUT /api/NivelesAcesso/{id}.
   const guardarPermisosNivel = useApiMutation(
     ({ id, permisos }) => nivelesAccesoService.actualizar(id, permisosArchivoDesde(permisos)),
@@ -1148,6 +1162,13 @@ const PanelControl = () => {
   const alternarPermisoArchivoNivel = (clave, marcado) =>
     setNivelPermisosForm((actual) => ({ ...actual, [clave]: marcado }));
 
+  // Interruptor de un permiso de archivo dentro del alta de nivel.
+  const alternarPermisoArchivoNivelNuevo = (clave, marcado) =>
+    setNivelCrearForm((actual) => ({
+      ...actual,
+      permisos: { ...actual.permisos, [clave]: marcado },
+    }));
+
   const abrirUsuario = (mode, usuario = null) => setUserDialog({ open: true, mode, usuario });
   const cerrarUsuario = () => setUserDialog({ open: false, mode: 'crear', usuario: null });
 
@@ -1169,6 +1190,22 @@ const PanelControl = () => {
   // Diálogo "Permisos" de un nivel de acceso.
   const abrirNivel = (nivel) => setNivelDialog({ open: true, nivel });
   const cerrarNivel = () => setNivelDialog({ open: false, nivel: null });
+
+  // Diálogo "Nuevo nivel de acceso".
+  const abrirNuevoNivel = () => {
+    const siguiente = niveles.reduce(
+      (maximo, nivel) => Math.max(maximo, Number(pick(nivel, 'numeroNivel') ?? 0)),
+      0
+    );
+    setNivelCrearForm({
+      nombre: '',
+      numeroNivel: String(siguiente + 1),
+      descripcion: '',
+      permisos: { ...PERMISOS_ARCHIVO_POR_DEFECTO },
+    });
+    setNivelCrearDialog(true);
+  };
+  const cerrarNuevoNivel = () => setNivelCrearDialog(false);
 
   // Un administrador no puede quedar sin módulos propios (el backend lo rechaza).
   const esUsuarioActual = (usuarioId) =>
@@ -1380,6 +1417,48 @@ const PanelControl = () => {
           );
         },
         onError: (error) => toast.error(error.message || 'No se pudieron guardar los permisos del nivel'),
+      }
+    );
+  };
+
+  const handleCrearNivel = () => {
+    const nombre = nivelCrearForm.nombre.trim();
+    const numero = Number(nivelCrearForm.numeroNivel);
+    if (!nombre) {
+      toast.error('Escribe el nombre del nivel de acceso.');
+      return;
+    }
+    if (!Number.isInteger(numero) || numero < 1) {
+      toast.error('El número del nivel debe ser un entero mayor o igual a 1.');
+      return;
+    }
+    if (niveles.some((nivel) => Number(pick(nivel, 'numeroNivel')) === numero)) {
+      toast.error(`El nivel ${numero} ya existe. Usa otro número.`);
+      return;
+    }
+
+    crearNivel.mutate(
+      {
+        Nombre: nombre,
+        NumeroNivel: numero,
+        Descripcion: nivelCrearForm.descripcion.trim() || null,
+        Activo: true,
+        CanVer: nivelCrearForm.permisos.canVer,
+        CanLeer: nivelCrearForm.permisos.canLeer,
+        CanDescargar: nivelCrearForm.permisos.canDescargar,
+        CanImprimir: nivelCrearForm.permisos.canImprimir,
+        CanModificar: nivelCrearForm.permisos.canModificar,
+        CanMover: nivelCrearForm.permisos.canMover,
+        CanCopiar: nivelCrearForm.permisos.canCopiar,
+        CanEliminar: nivelCrearForm.permisos.canEliminar,
+        CanCompartir: nivelCrearForm.permisos.canCompartir,
+      },
+      {
+        onSuccess: () => {
+          cerrarNuevoNivel();
+          toast.success(`Nivel ${numero} - ${nombre} creado y disponible en los desplegables`);
+        },
+        onError: (error) => toast.error(error.message || 'No se pudo crear el nivel de acceso'),
       }
     );
   };
@@ -2044,14 +2123,24 @@ const PanelControl = () => {
 
               <Card className="border-0 shadow-sm bg-white">
                 <CardHeader>
-                  <div>
-                    <CardTitle className="flex items-center gap-2">
-                      <KeyRound className="h-5 w-5" />
-                      Niveles de Acceso
-                    </CardTitle>
-                    <CardDescription>
-                      Cada nivel limita los permisos sobre archivos que pueden tener sus roles y usuarios
-                    </CardDescription>
+                  <div className="flex items-start justify-between gap-3">
+                    <div>
+                      <CardTitle className="flex items-center gap-2">
+                        <KeyRound className="h-5 w-5" />
+                        Niveles de Acceso
+                      </CardTitle>
+                      <CardDescription>
+                        Cada nivel limita los permisos sobre archivos que pueden tener sus roles y usuarios
+                      </CardDescription>
+                    </div>
+                    <Button
+                      className="bg-blue-600 hover:bg-blue-700 shrink-0"
+                      onClick={abrirNuevoNivel}
+                      aria-label="Crear nuevo nivel de acceso"
+                    >
+                      <Plus className="h-4 w-4 mr-2" />
+                      Nuevo Nivel de Acceso
+                    </Button>
                   </div>
                 </CardHeader>
                 <CardContent>
@@ -3019,6 +3108,74 @@ const PanelControl = () => {
                 </Button>
                 <Button onClick={handleGuardarPermisosNivel} disabled={guardarPermisosNivel.isPending}>
                   {guardarPermisosNivel.isPending ? 'Guardando…' : 'Guardar permisos'}
+                </Button>
+              </DialogFooter>
+            </DialogContent>
+          </Dialog>
+
+          {/* Nuevo nivel de acceso (POST /api/NivelesAcesso) */}
+          <Dialog open={nivelCrearDialog} onOpenChange={(abierto) => { if (!abierto) cerrarNuevoNivel(); }}>
+            <DialogContent className="max-w-2xl">
+              <DialogHeader>
+                <DialogTitle className="flex items-center gap-2">
+                  <KeyRound className="h-5 w-5 text-blue-600" />
+                  Nuevo Nivel de Acceso
+                </DialogTitle>
+                <DialogDescription>
+                  Crea un nivel con sus permisos sobre archivos. Al guardarlo aparece en los desplegables de usuarios y roles.
+                </DialogDescription>
+              </DialogHeader>
+              <div className="space-y-4 py-4">
+                <div className="grid grid-cols-1 sm:grid-cols-3 gap-4">
+                  <div className="space-y-2 sm:col-span-2">
+                    <Label htmlFor="nivelNombre">Nombre del nivel *</Label>
+                    <Input
+                      id="nivelNombre"
+                      placeholder="Ej: Auditor externo"
+                      value={nivelCrearForm.nombre}
+                      onChange={(e) => setNivelCrearForm((actual) => ({ ...actual, nombre: e.target.value }))}
+                      disabled={crearNivel.isPending}
+                    />
+                  </div>
+                  <div className="space-y-2">
+                    <Label htmlFor="nivelNumero">Número *</Label>
+                    <Input
+                      id="nivelNumero"
+                      type="number"
+                      min="1"
+                      step="1"
+                      value={nivelCrearForm.numeroNivel}
+                      onChange={(e) => setNivelCrearForm((actual) => ({ ...actual, numeroNivel: e.target.value }))}
+                      disabled={crearNivel.isPending}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-2">
+                  <Label htmlFor="nivelDescripcion">Descripción</Label>
+                  <Textarea
+                    id="nivelDescripcion"
+                    placeholder="Para qué sirve este nivel..."
+                    value={nivelCrearForm.descripcion}
+                    onChange={(e) => setNivelCrearForm((actual) => ({ ...actual, descripcion: e.target.value }))}
+                    disabled={crearNivel.isPending}
+                  />
+                </div>
+                <div className="space-y-2">
+                  <Label>Permisos sobre archivos</Label>
+                  <SeccionPermisosArchivo
+                    idPrefijo="nivel-nuevo-permiso-archivo"
+                    permisos={nivelCrearForm.permisos}
+                    onCambiar={alternarPermisoArchivoNivelNuevo}
+                    deshabilitado={crearNivel.isPending}
+                  />
+                </div>
+              </div>
+              <DialogFooter>
+                <Button variant="outline" onClick={cerrarNuevoNivel} disabled={crearNivel.isPending}>
+                  Cancelar
+                </Button>
+                <Button onClick={handleCrearNivel} disabled={crearNivel.isPending}>
+                  {crearNivel.isPending ? 'Creando…' : 'Crear nivel'}
                 </Button>
               </DialogFooter>
             </DialogContent>

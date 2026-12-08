@@ -71,6 +71,7 @@ import {
   useArbolCarpetas,
   useComparticionesEnviadas,
   useDirectorio,
+  useNivelesAcceso,
   useRequeridos,
   useTramites,
 } from '../../hooks/queries';
@@ -79,6 +80,7 @@ import { queryKeys } from '../../query/queryClient';
 import tramitesService from '../../apis/services/tramites';
 import { archivosService, carpetasService, guardarBlob } from '../../apis/services/archivos';
 import comparticionesService from '../../apis/services/comparticiones';
+import { nivelesAccesoService } from '../../apis/services/catalogos';
 import {
   adaptArchivo,
   adaptCarpeta,
@@ -181,6 +183,44 @@ const flagsDesdePermisos = (permisos = PERMISOS_VACIOS) => {
     compartir: Boolean(permisos.canShare),
   };
 };
+
+/** Nivel de acceso de la API (DTO en PascalCase) → interruptores del diálogo. */
+const permisosDesdeNivel = (nivel = {}) => {
+  const valor = (clave) => {
+    const capitalizada = clave.charAt(0).toUpperCase() + clave.slice(1);
+    return Boolean(nivel[clave] ?? nivel[capitalizada]);
+  };
+  return {
+    canView: valor('canVer'),
+    canRead: valor('canLeer'),
+    canDownload: valor('canDescargar'),
+    canPrint: valor('canImprimir'),
+    canEdit: valor('canModificar'),
+    canMove: valor('canMover'),
+    canCopy: valor('canCopiar'),
+    canDelete: valor('canEliminar'),
+    canShare: valor('canCompartir'),
+  };
+};
+
+/** Payload para POST /api/NivelesAcesso con los interruptores del diálogo. */
+const nivelDesdePermisos = ({ nombre, numeroNivel, descripcion, permisos }) => ({
+  Nombre: nombre,
+  NumeroNivel: numeroNivel,
+  Descripcion: descripcion || null,
+  Activo: true,
+  CanVer: Boolean(permisos.canView),
+  CanLeer: Boolean(permisos.canRead),
+  CanDescargar: Boolean(permisos.canDownload),
+  CanImprimir: Boolean(permisos.canPrint),
+  CanModificar: Boolean(permisos.canEdit),
+  CanMover: Boolean(permisos.canMove),
+  CanCopiar: Boolean(permisos.canCopy),
+  CanEliminar: Boolean(permisos.canDelete),
+  CanCompartir: Boolean(permisos.canShare),
+});
+
+const idDeNivel = (nivel = {}) => nivel.id_Nivel ?? nivel.idNivel ?? nivel.id;
 
 /** Compara dos juegos de permisos para saber si cambiaron. */
 const mismosPermisos = (a, b) => JSON.stringify(flagsDesdePermisos(a)) === JSON.stringify(flagsDesdePermisos(b));
@@ -770,6 +810,13 @@ const TramitesNotariales = () => {
   const { data: directorioDto } = useDirectorio();
   const { data: actividadDto } = useActividad(20);
   const { data: comparticionesDto } = useComparticionesEnviadas();
+  const { data: nivelesDto } = useNivelesAcceso();
+
+  // Niveles de acceso configurados en Panel de Control (aparecen en el desplegable).
+  const nivelesAcceso = useMemo(
+    () => (Array.isArray(nivelesDto) ? nivelesDto.filter((nivel) => nivel.activo !== false) : []),
+    [nivelesDto]
+  );
 
   // Catálogo de requisitos por tipo de persona: define el checklist de cada carpeta.
   const requeridos = useMemo(
@@ -950,6 +997,10 @@ const TramitesNotariales = () => {
   const compartirCarpeta = useApiMutation((payload) => comparticionesService.crear(payload), {
     invalidate: CLAVES_COMPARTICIONES,
   });
+  // Alta rápida de un nivel de acceso desde el diálogo de permisos.
+  const crearNivelAcceso = useApiMutation((payload) => nivelesAccesoService.crear(payload), {
+    invalidate: [queryKeys.niveles],
+  });
   const actualizarComparticion = useApiMutation(
     ({ id, permiso, ...flags }) => comparticionesService.actualizar(id, { permiso, ...flags }),
     { invalidate: CLAVES_COMPARTICIONES }
@@ -1060,8 +1111,12 @@ const TramitesNotariales = () => {
   const [newUserData, setNewUserData] = useState({
     usuarioId: null,
     busqueda: '',
+    nivelAccesoId: '',
     permissions: { ...PERMISOS_VACIOS }
   });
+  // Alta rápida de niveles de acceso desde el propio diálogo de permisos.
+  const [showNivelNuevo, setShowNivelNuevo] = useState(false);
+  const [nivelNuevoForm, setNivelNuevoForm] = useState({ nombre: '', numeroNivel: '' });
 
   // Estado para pestañas de navegación
   const [activeTab, setActiveTab] = useState('mis-archivos'); // 'mis-archivos', 'compartidos', 'recientes'
@@ -1352,6 +1407,52 @@ const TramitesNotariales = () => {
   }, [users, newUserData.busqueda]);
 
   // Función para compartir la carpeta con un usuario del directorio
+  // Elegir un nivel copia sus 9 permisos a los interruptores del diálogo.
+  const seleccionarNivelAcceso = (valor) => {
+    const nivel = nivelesAcceso.find((item) => String(idDeNivel(item)) === String(valor));
+    setNewUserData((prev) => ({
+      ...prev,
+      nivelAccesoId: valor,
+      permissions: nivel ? permisosDesdeNivel(nivel) : { ...PERMISOS_VACIOS },
+    }));
+  };
+
+  // Crear un nivel nuevo con los permisos marcados y dejarlo seleccionado.
+  const handleCrearNivelRapido = () => {
+    const nombre = nivelNuevoForm.nombre.trim();
+    const numero = Number(nivelNuevoForm.numeroNivel);
+    if (!nombre) {
+      toast.error('Escribe el nombre del nivel de acceso.');
+      return;
+    }
+    if (!Number.isInteger(numero) || numero < 1) {
+      toast.error('El número del nivel debe ser un entero mayor o igual a 1.');
+      return;
+    }
+    if (nivelesAcceso.some((nivel) => Number(nivel.numeroNivel ?? nivel.NumeroNivel) === numero)) {
+      toast.error(`El nivel ${numero} ya existe. Usa otro número.`);
+      return;
+    }
+
+    crearNivelAcceso.mutate(
+      nivelDesdePermisos({
+        nombre,
+        numeroNivel: numero,
+        permisos: newUserData.permissions,
+      }),
+      {
+        onSuccess: (respuesta) => {
+          const idNuevo = respuesta?.id ?? respuesta?.id_Nivel;
+          setNewUserData((prev) => ({ ...prev, nivelAccesoId: idNuevo ? String(idNuevo) : prev.nivelAccesoId }));
+          setShowNivelNuevo(false);
+          setNivelNuevoForm({ nombre: '', numeroNivel: '' });
+          toast.success(`Nivel ${numero} - ${nombre} creado y agregado al desplegable`);
+        },
+        onError: (e) => toast.error(e.message || 'No se pudo crear el nivel de acceso'),
+      }
+    );
+  };
+
   const handleAddUser = () => {
     if (!selectedFolderForPermissions) return;
     if (!newUserData.usuarioId) {
@@ -1376,7 +1477,9 @@ const TramitesNotariales = () => {
       {
         onSuccess: () => {
           toast.success('Permiso otorgado');
-          setNewUserData({ usuarioId: null, busqueda: '', permissions: { ...PERMISOS_VACIOS } });
+          setNewUserData({ usuarioId: null, busqueda: '', nivelAccesoId: '', permissions: { ...PERMISOS_VACIOS } });
+          setShowNivelNuevo(false);
+          setNivelNuevoForm({ nombre: '', numeroNivel: '' });
           setShowAddUserModal(false);
         },
         onError: (e) => toast.error(e.message || 'No se pudo compartir la carpeta'),
@@ -2787,6 +2890,76 @@ const TramitesNotariales = () => {
                   ))
                 )}
               </div>
+            </div>
+
+            <div>
+              <div className="flex items-center justify-between mb-2">
+                <label htmlFor="nivel-acceso-usuario" className="block text-sm font-medium text-gray-700">
+                  Nivel de acceso
+                </label>
+                <button
+                  type="button"
+                  onClick={() => setShowNivelNuevo((visible) => !visible)}
+                  className="flex items-center gap-1 text-xs font-medium text-blue-600 hover:text-blue-700"
+                  aria-label="Crear nuevo nivel de acceso"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  {showNivelNuevo ? 'Cancelar' : 'Nuevo nivel'}
+                </button>
+              </div>
+              <select
+                id="nivel-acceso-usuario"
+                aria-label="Nivel de acceso"
+                value={newUserData.nivelAccesoId || ''}
+                onChange={(e) => seleccionarNivelAcceso(e.target.value)}
+                className="w-full px-4 py-2 border border-gray-300 rounded-lg bg-white focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              >
+                <option value="">Selecciona el nivel (opcional)</option>
+                {nivelesAcceso.map((nivel) => (
+                  <option key={idDeNivel(nivel)} value={String(idDeNivel(nivel))}>
+                    Nivel {nivel.numeroNivel ?? nivel.NumeroNivel} - {nivel.nombre ?? nivel.Nombre}
+                  </option>
+                ))}
+              </select>
+              <p className="text-[11px] text-gray-500 mt-1">
+                Al elegir un nivel se marcan sus permisos; puedes ajustarlos abajo.
+              </p>
+
+              {showNivelNuevo && (
+                <div className="mt-3 p-3 border border-blue-200 bg-blue-50 rounded-lg space-y-2">
+                  <p className="text-xs font-medium text-blue-800">
+                    Nuevo nivel con los permisos marcados abajo
+                  </p>
+                  <div className="grid grid-cols-3 gap-2">
+                    <input
+                      type="text"
+                      aria-label="Nombre del nuevo nivel"
+                      placeholder="Nombre del nivel"
+                      value={nivelNuevoForm.nombre}
+                      onChange={(e) => setNivelNuevoForm((prev) => ({ ...prev, nombre: e.target.value }))}
+                      className="col-span-2 px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                    />
+                    <input
+                      type="number"
+                      min="1"
+                      step="1"
+                      aria-label="Número del nuevo nivel"
+                      placeholder="Número"
+                      value={nivelNuevoForm.numeroNivel}
+                      onChange={(e) => setNivelNuevoForm((prev) => ({ ...prev, numeroNivel: e.target.value }))}
+                      className="px-3 py-2 border border-gray-300 rounded-lg text-sm"
+                    />
+                  </div>
+                  <button
+                    type="button"
+                    onClick={handleCrearNivelRapido}
+                    disabled={crearNivelAcceso.isPending}
+                    className="w-full px-3 py-2 bg-blue-600 text-white rounded-lg text-sm font-medium hover:bg-blue-700 disabled:opacity-60"
+                  >
+                    {crearNivelAcceso.isPending ? 'Creando…' : 'Crear nivel y usarlo'}
+                  </button>
+                </div>
+              )}
             </div>
 
             <div>
