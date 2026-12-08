@@ -250,11 +250,34 @@ const iconoRequisito = (nombre = '') => {
     : { icon: FileText, color: 'orange' };
 };
 
-/** Palabras del nombre del requisito usadas para asignar archivos automáticamente. */
-const palabrasClave = (nombre = '') =>
-  normalizarTexto(nombre)
-    .split(/[^a-z0-9]+/)
-    .filter((palabra) => palabra.length > 3);
+/**
+ * Alias frecuentes en los nombres de archivo reales (INE_JUAN.pdf, CDD_Florencia.pdf,
+ * ConstanciaDeSituacionFiscal.pdf…) para que la subida masiva encuentre su tarjeta.
+ */
+const ALIAS_REQUISITO = [
+  { claves: ['acta constitutiva'], alias: ['acta', 'constitutiva', 'constitutivas'] },
+  { claves: ['situacion fiscal'], alias: ['situacionfiscal', 'situacion fiscal', 'csf'] },
+  { claves: ['poder notarial'], alias: ['poder', 'notarial', 'protocolizacion', 'escritura publica'] },
+  {
+    claves: ['comprobante de domicilio'],
+    alias: ['domicilio', 'cdd', 'cdf', 'comprobante de domicilio', 'recibo', 'luz', 'agua'],
+  },
+  { claves: ['ine del representante'], alias: ['representante', 'ine', 'credencial', 'ife'] },
+  { claves: ['ine del socio'], alias: ['socio', 'socia', 'ine', 'rfc'] },
+  { claves: ['certificado fiel'], alias: ['certificado', 'fiel', 'certificados'] },
+  { claves: ['constancia de socios'], alias: ['socios', 'socias', 'accionistas'] },
+  { claves: ['telefono'], alias: ['telefono', 'tarjeta'] },
+];
+
+/** Palabras del nombre del requisito (y sus alias) usadas para asignar archivos automáticamente. */
+const palabrasClave = (nombre = '') => {
+  const texto = normalizarTexto(nombre);
+  const base = texto.split(/[^a-z0-9]+/).filter((palabra) => palabra.length > 3);
+  const alias = ALIAS_REQUISITO.filter(({ claves }) =>
+    claves.some((clave) => texto.includes(normalizarTexto(clave)))
+  ).flatMap(({ alias: nombres }) => nombres);
+  return [...new Set([...base, ...alias])];
+};
 
 /** Convierte un requisito del catálogo + su registro (si existe) en la tarjeta del módulo. */
 const construirDocumento = (requerido, registro, carpeta, archivos) => {
@@ -763,6 +786,8 @@ const DocumentUploadGrid = ({
         </div>
       </div>
 
+      <TablaResumenDocumentos documentos={documentos} />
+
       {/* Input file oculto */}
       <input
         ref={fileInputRef}
@@ -779,6 +804,90 @@ const DocumentUploadGrid = ({
         onChange={handleMassUploadChange}
         accept=".pdf,.jpg,.jpeg,.png,.doc,.docx"
       />
+    </div>
+  );
+};
+
+/** Estado de una casilla del expediente: completo, incompleto o faltan datos. */
+const estadoDocumento = (doc = {}) => {
+  if (doc.type === 'text') {
+    return doc.value
+      ? { etiqueta: 'Completo', clase: 'bg-green-100 text-green-700' }
+      : { etiqueta: 'Faltan datos', clase: 'bg-red-100 text-red-700' };
+  }
+  if (doc.status !== 'present' && !doc.nombreArchivo) {
+    return { etiqueta: 'Faltan datos', clase: 'bg-red-100 text-red-700' };
+  }
+  if (doc.vencido) {
+    return { etiqueta: 'Incompleto', clase: 'bg-orange-100 text-orange-700', nota: 'Vencido' };
+  }
+  if (doc.porVencer) {
+    return { etiqueta: 'Incompleto', clase: 'bg-orange-100 text-orange-700', nota: 'Por vencer' };
+  }
+  return { etiqueta: 'Completo', clase: 'bg-green-100 text-green-700' };
+};
+
+/** Tabla de avance del expediente tras la subida masiva. */
+const TablaResumenDocumentos = ({ documentos = [] }) => {
+  if (!documentos.length) return null;
+  const filas = documentos.map((doc) => ({ doc, estado: estadoDocumento(doc) }));
+  const cuenta = (etiqueta) => filas.filter(({ estado }) => estado.etiqueta === etiqueta).length;
+  const resumen = [
+    { etiqueta: 'Completo', total: cuenta('Completo'), clase: 'bg-green-100 text-green-700' },
+    { etiqueta: 'Incompleto', total: cuenta('Incompleto'), clase: 'bg-orange-100 text-orange-700' },
+    { etiqueta: 'Faltan datos', total: cuenta('Faltan datos'), clase: 'bg-red-100 text-red-700' },
+  ];
+
+  return (
+    <div className="border-t border-gray-200 p-6" data-testid="tabla-resumen-documentos">
+      <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <div>
+          <h3 className="text-lg font-semibold text-gray-900">Resumen del expediente</h3>
+          <p className="text-sm text-gray-600">
+            {cuenta('Completo')} de {filas.length} documento(s) completos
+          </p>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          {resumen.map(({ etiqueta, total, clase }) => (
+            <span key={etiqueta} className={`px-3 py-1 rounded-full text-xs font-medium ${clase}`}>
+              {etiqueta}: {total}
+            </span>
+          ))}
+        </div>
+      </div>
+      <div className="overflow-x-auto">
+        <table className="w-full text-sm text-left">
+          <thead className="bg-gray-50 text-gray-600 uppercase text-xs">
+            <tr>
+              <th className="px-4 py-3">Documento</th>
+              <th className="px-4 py-3">Estado</th>
+              <th className="px-4 py-3">Archivo</th>
+              <th className="px-4 py-3">Vencimiento</th>
+            </tr>
+          </thead>
+          <tbody className="divide-y divide-gray-100">
+            {filas.map(({ doc, estado }) => (
+              <tr key={doc.id} className="hover:bg-gray-50">
+                <td className="px-4 py-3 font-medium text-gray-900">{doc.name}</td>
+                <td className="px-4 py-3">
+                  <span className={`inline-flex items-center gap-1 px-2 py-1 rounded text-xs font-medium ${estado.clase}`}>
+                    {estado.etiqueta}
+                    {estado.nota ? ` · ${estado.nota}` : ''}
+                  </span>
+                </td>
+                <td className="px-4 py-3 text-gray-600">
+                  {doc.type === 'text' ? (doc.value || '—') : (doc.nombreArchivo || 'Sin archivo')}
+                </td>
+                <td className="px-4 py-3 text-gray-600">
+                  {doc.fechaVencimiento
+                    ? new Date(doc.fechaVencimiento).toLocaleDateString('es-MX')
+                    : '—'}
+                </td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
     </div>
   );
 };
@@ -1093,7 +1202,8 @@ const TramitesNotariales = () => {
   // Estado para modal de crear carpeta PRINCIPAL (solo nombre)
   const [showCreateMainFolderModal, setShowCreateMainFolderModal] = useState(false);
   const [newMainFolderData, setNewMainFolderData] = useState({
-    name: ''
+    name: '',
+    tipoPersona: ''
   });
 
   // Estado para modal de crear SUBCARPETA (con tipo de persona)
@@ -1334,14 +1444,14 @@ const TramitesNotariales = () => {
     crearCarpeta.mutate(
       {
         nombre: newMainFolderData.name.trim(),
-        // Las carpetas principales NO tienen tipo de persona
         carpetaPadreId: currentFolderId ?? null,
-        tipoPersona: null,
+        // Opcional: si se elige moral o física, la carpeta muestra sus casillas de documentos.
+        tipoPersona: newMainFolderData.tipoPersona || null,
       },
       {
         onSuccess: () => {
           toast.success('Carpeta creada');
-          setNewMainFolderData({ name: "" });
+          setNewMainFolderData({ name: "", tipoPersona: "" });
           setShowCreateMainFolderModal(false);
         },
         onError: (e) => toast.error(e.message || 'No se pudo crear la carpeta'),
@@ -1577,6 +1687,18 @@ const TramitesNotariales = () => {
     });
 
     return bestMatch;
+  };
+
+  // Reparte los archivos entre las tarjetas: cada tarjeta recibe un solo archivo,
+  // así dos INE no se enciman en la misma casilla.
+  const asignarArchivosATarjetas = (files = [], documents = []) => {
+    const usados = new Set();
+    return files.map((file) => {
+      const disponibles = documents.filter((doc) => !usados.has(doc.id));
+      const doc = findBestMatchDocument(file.name, disponibles);
+      if (doc) usados.add(doc.id);
+      return { file, doc };
+    });
   };
 
   // Función para subir archivos sueltos (raíz o carpeta actual)
@@ -2272,10 +2394,9 @@ const TramitesNotariales = () => {
     if (!destino) return;
 
     const asignaciones = [];
-    massUploadFiles.forEach(file => {
-      const bestMatch = findBestMatchDocument(file.name, destino.documents);
-      if (bestMatch) {
-        asignaciones.push({ documento: bestMatch, archivo: file });
+    asignarArchivosATarjetas(massUploadFiles, destino.documents).forEach(({ file, doc }) => {
+      if (doc) {
+        asignaciones.push({ documento: doc, archivo: file });
       }
     });
 
@@ -2293,10 +2414,16 @@ const TramitesNotariales = () => {
       },
       {
         onSuccess: (total) => {
-          toast.success(`Se procesaron ${total} archivo(s)`);
+          toast.success(`Se procesaron ${total} archivo(s). Revisa el resumen del expediente.`);
           setSubida(null);
           setShowMassUploadModal(false);
           setMassUploadFiles([]);
+          // Baja hasta la tabla de completos / incompletos / faltantes.
+          setTimeout(() => {
+            window.document
+              .querySelector('[data-testid="tabla-resumen-documentos"]')
+              ?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+          }, 600);
         },
         onError: (e) => {
           toast.error(e.message || 'No se pudieron procesar los archivos');
@@ -2718,6 +2845,28 @@ const TramitesNotariales = () => {
                 className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
               />
             </div>
+
+            <div>
+              <label className="block text-sm font-medium text-gray-700 mb-2">
+                Tipo de Persona (opcional)
+              </label>
+              <select
+                value={newMainFolderData.tipoPersona || ''}
+                onChange={(e) => setNewMainFolderData({ ...newMainFolderData, tipoPersona: e.target.value })}
+                className="w-full px-4 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent"
+              >
+                <option value="">Sin tipo (carpeta contenedora)</option>
+                <option value="moral">Persona Moral</option>
+                <option value="fisica">Persona Física</option>
+              </select>
+              {newMainFolderData.tipoPersona && (
+                <p className="mt-2 text-xs text-gray-500">
+                  {`✓ La carpeta tendrá ${documentosPorTipo(newMainFolderData.tipoPersona).length} casilla(s) de ${
+                    newMainFolderData.tipoPersona === 'moral' ? 'Persona Moral' : 'Persona Física'
+                  } y podrás usar la subida masiva.`}
+                </p>
+              )}
+            </div>
           </div>
 
           {/* Footer */}
@@ -3025,6 +3174,12 @@ const TramitesNotariales = () => {
   const MassUploadModal = () => {
     if (!showMassUploadModal) return null;
 
+    // Mismo reparto que se usará al procesar, para que la vista previa sea fiel.
+    const sugerencias = asignarArchivosATarjetas(
+      massUploadFiles,
+      (selectedSubfolder || selectedFolder)?.documents || []
+    );
+
     return (
       <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
         <div className="bg-white rounded-lg max-w-2xl w-full max-h-[80vh] flex flex-col">
@@ -3053,7 +3208,7 @@ const TramitesNotariales = () => {
           <div className="flex-1 p-6 overflow-auto">
             <div className="space-y-3">
               {massUploadFiles.map((file, index) => {
-                const bestMatch = findBestMatchDocument(file.name, (selectedSubfolder || selectedFolder)?.documents || []);
+                const bestMatch = sugerencias[index]?.doc;
                 return (
                   <div key={index} className="flex items-center gap-3 p-3 border border-gray-200 rounded-lg">
                     <FileText className="h-8 w-8 text-blue-500" />
@@ -3083,9 +3238,7 @@ const TramitesNotariales = () => {
           {/* Footer */}
           <div className="flex items-center justify-between p-6 border-t border-gray-200">
             <div className="text-sm text-gray-600">
-              {massUploadFiles.filter(file => 
-                findBestMatchDocument(file.name, (selectedSubfolder || selectedFolder)?.documents || [])
-              ).length} archivos serán asignados automáticamente
+              {sugerencias.filter(({ doc }) => doc).length} archivos serán asignados automáticamente
             </div>
             <div className="flex items-center gap-3">
               <button
@@ -3428,21 +3581,6 @@ const TramitesNotariales = () => {
     // Usar los documentos del selectedFolder
     const documentos = selectedFolder.documents || [];
 
-    if (!documentos || documentos.length === 0) {
-      return (
-        <div className="bg-white rounded-lg border border-gray-200 p-12 text-center">
-          <AlertTriangle className="h-12 w-12 text-yellow-500 mx-auto mb-4" />
-          <p className="text-gray-600 mb-4">No hay documentos asignados a esta carpeta</p>
-          <button 
-            onClick={goBackToFolders}
-            className="px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
-          >
-            Volver
-          </button>
-        </div>
-      );
-    }
-
     return (
       <div className="bg-white rounded-lg border border-gray-200">
         {/* Header */}
@@ -3464,7 +3602,11 @@ const TramitesNotariales = () => {
                 </h2>
                 <p className="text-sm text-gray-600">
                   <span className="font-semibold">
-                    {selectedFolder.tipoPersona === 'moral' ? 'Persona Moral' : 'Persona Fisica'}
+                    {selectedFolder.tipoPersona
+                      ? selectedFolder.tipoPersona === 'moral'
+                        ? 'Persona Moral'
+                        : 'Persona Física'
+                      : 'Sin tipo de persona asignado'}
                   </span>
                   {' • '}
                   Vista completa de documentos y estado de validacion
@@ -3493,7 +3635,18 @@ const TramitesNotariales = () => {
           {!documentos || documentos.length === 0 ? (
             <div className="text-center py-12">
               <AlertTriangle className="h-12 w-12 text-yellow-500 mx-auto mb-4" />
-              <p className="text-gray-600">No hay documentos asignados a esta carpeta</p>
+              <p className="text-gray-600 mb-2">Esta carpeta todavía no tiene documentos asignados.</p>
+              <p className="text-sm text-gray-500 mb-6">
+                Crea una subcarpeta de persona moral o física para ver sus casillas de documentos y
+                usar la subida masiva, que asigna cada archivo a su tarjeta automáticamente.
+              </p>
+              <button
+                onClick={() => setShowCreateSubfolderModal(true)}
+                className="inline-flex items-center gap-2 px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors"
+              >
+                <FolderPlus className="h-4 w-4" />
+                Nueva Subcarpeta
+              </button>
             </div>
           ) : (
             <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6">
@@ -3599,6 +3752,8 @@ const TramitesNotariales = () => {
             </div>
           )}
         </div>
+
+        <TablaResumenDocumentos documentos={documentos} />
 
         {/* Save button for text fields */}
         {documentos.some(d => d.type === 'text') && (
