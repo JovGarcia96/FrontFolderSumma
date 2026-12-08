@@ -216,3 +216,62 @@ select,
 textarea {
   transition: background-color 0.2s ease, color 0.2s ease, border-color 0.2s ease;
 }
+
+/*
+ * Tarjetas de módulos sin acceso en el Inicio.
+ * Se ven en gris y sin color, con el botón "Sin acceso": aunque se hagan clic,
+ * el handler comprueba el permiso y no navega.
+ */
+.tarjeta-bloqueada {
+  background-color: #f3f4f6 !important;
+  border-color: #d1d5db !important;
+  box-shadow: none !important;
+  cursor: not-allowed !important;
+}
+
+.tarjeta-bloqueada:hover {
+  box-shadow: none !important;
+  border-color: #d1d5db !important;
+}
+
+.tarjeta-bloqueada .text-gray-900,
+.tarjeta-bloqueada .text-gray-800,
+.tarjeta-bloqueada .text-gray-700,
+.tarjeta-bloqueada .text-gray-600 {
+  color: #9ca3af !important;
+}
+
+.tarjeta-bloqueada .text-gray-500,
+.tarjeta-bloqueada .text-gray-400 {
+  color: #b0b6bf !important;
+}
+
+.tarjeta-bloqueada button,
+.tarjeta-bloqueada button:hover {
+  background-color: #e5e7eb !important;
+  color: #8b919a !important;
+  cursor: not-allowed !important;
+}
+
+html.dark .tarjeta-bloqueada {
+  background-color: #121212 !important;
+  border-color: #2a2a2a !important;
+}
+
+html.dark .tarjeta-bloqueada .text-gray-900,
+html.dark .tarjeta-bloqueada .text-gray-800,
+html.dark .tarjeta-bloqueada .text-gray-700,
+html.dark .tarjeta-bloqueada .text-gray-600 {
+  color: #6b7280 !important;
+}
+
+html.dark .tarjeta-bloqueada .text-gray-500,
+html.dark .tarjeta-bloqueada .text-gray-400 {
+  color: #4b5563 !important;
+}
+
+html.dark .tarjeta-bloqueada button,
+html.dark .tarjeta-bloqueada button:hover {
+  background-color: #1f1f1f !important;
+  color: #6b7280 !important;
+}

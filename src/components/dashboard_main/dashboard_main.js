@@ -24,6 +24,7 @@ import {
   Folder,
   FileCheck,
   ArrowRight,
+  Lock,
 } from 'lucide-react';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
@@ -256,40 +257,70 @@ const DashboardMain = () => {
     return (
       <Card
         key={`${item.title}-${index}`}
-        className={`border border-gray-200 bg-white shadow-sm transition-all duration-200 ${
+        className={`tarjeta-modulo border shadow-sm transition-all duration-200 select-none ${
           permitido
-            ? 'hover:shadow-md cursor-pointer'
-            : 'opacity-60 cursor-not-allowed'
+            ? 'border-gray-200 bg-white hover:shadow-md cursor-pointer'
+            : 'tarjeta-bloqueada border-gray-300 bg-gray-100 grayscale cursor-not-allowed'
         }`}
         onClick={() => handleCardClick(item)}
+        aria-disabled={!permitido}
         title={permitido ? `Ir a ${item.title}` : 'Sin acceso a este módulo'}
       >
         <CardHeader className="pb-1 pt-2 px-3">
           <div className="flex items-center gap-2 mb-1">
-            <div className="w-6 h-6 bg-gray-100 rounded flex items-center justify-center flex-shrink-0">
-              <item.icon className="h-3.5 w-3.5 text-gray-600" />
+            <div
+              className={`w-6 h-6 rounded flex items-center justify-center flex-shrink-0 ${
+                permitido ? 'bg-gray-100' : 'bg-gray-200'
+              }`}
+            >
+              <item.icon className={`h-3.5 w-3.5 ${permitido ? 'text-gray-600' : 'text-gray-400'}`} />
             </div>
-            <CardTitle className="text-xs font-semibold text-gray-900">{item.title}</CardTitle>
-            <ChevronRight className="h-3 w-3 text-gray-400 ml-auto" />
+            <CardTitle className={`text-xs font-semibold ${permitido ? 'text-gray-900' : 'text-gray-500'}`}>
+              {item.title}
+            </CardTitle>
+            {permitido ? (
+              <ChevronRight className="h-3 w-3 text-gray-400 ml-auto" />
+            ) : (
+              <span className="ml-auto inline-flex items-center gap-1 rounded-full bg-gray-200 px-1.5 py-0.5 text-[10px] font-medium text-gray-500">
+                <Lock className="h-2.5 w-2.5" />
+                Bloqueado
+              </span>
+            )}
           </div>
-          <CardDescription className="text-xs text-gray-500">{item.subtitle}</CardDescription>
+          <CardDescription className={`text-xs ${permitido ? 'text-gray-500' : 'text-gray-400'}`}>
+            {item.subtitle}
+          </CardDescription>
         </CardHeader>
         <CardContent className="pt-0 pb-2 px-3">
           <div className="space-y-1 mb-2">
             {item.stats.map((stat) => (
-              <div key={stat.label}>{renderStatItem(stat)}</div>
+              <div key={stat.label} className={permitido ? '' : 'bloqueado'}>
+                {renderStatItem(stat)}
+              </div>
             ))}
           </div>
           <button
+            type="button"
             onClick={(e) => {
               e.stopPropagation();
               handleCardClick(item);
             }}
             disabled={!permitido}
             title={permitido ? item.buttonText : 'Sin acceso a este módulo'}
-            className="w-full bg-blue-600 hover:bg-blue-700 text-white py-1 px-2 rounded text-xs font-medium transition-colors disabled:bg-gray-300 disabled:text-gray-600 disabled:cursor-not-allowed"
+            className={`w-full py-1 px-2 rounded text-xs font-medium transition-colors ${
+              permitido
+                ? 'bg-blue-600 hover:bg-blue-700 text-white'
+                : 'bg-gray-200 text-gray-500 cursor-not-allowed'
+            }`}
           >
-            {permitido ? item.buttonText : 'Sin acceso'}
+            {permitido ? (
+              item.buttonText
+            ) : (
+              <span className="inline-flex items-center justify-center gap-1">
+                <Lock className="h-3 w-3" />
+                Sin acceso
+              </span>
+            )}
           </button>
         </CardContent>
       </Card>
@@ -359,20 +390,33 @@ const DashboardMain = () => {
                           ? `Ir a ${indicador.label}`
                           : 'Sin acceso a este módulo'
                       }
-                      className={`flex items-center gap-2 rounded-lg border bg-white px-3 py-2 text-left shadow-sm transition-all ${
+                      aria-disabled={!permitido}
+                      className={`flex items-center gap-2 rounded-lg border px-3 py-2 text-left shadow-sm transition-all ${
                         permitido
-                          ? 'border-gray-200 hover:border-blue-300 hover:shadow-md'
-                          : 'border-gray-200 opacity-60 cursor-not-allowed'
+                          ? 'border-gray-200 bg-white hover:border-blue-300 hover:shadow-md'
+                          : 'border-gray-300 bg-gray-100 grayscale cursor-not-allowed'
                       }`}
                     >
-                      <div className="w-7 h-7 rounded bg-blue-50 flex items-center justify-center flex-shrink-0">
-                        <indicador.icon className="h-4 w-4 text-blue-600" />
+                      <div
+                        className={`w-7 h-7 rounded flex items-center justify-center flex-shrink-0 ${
+                          permitido ? 'bg-blue-50' : 'bg-gray-200'
+                        }`}
+                      >
+                        <indicador.icon
+                          className={`h-4 w-4 ${permitido ? 'text-blue-600' : 'text-gray-400'}`}
+                        />
                       </div>
                       <div className="min-w-0">
-                        <p className="text-sm font-bold text-gray-900 leading-tight">
+                        <p
+                          className={`text-sm font-bold leading-tight ${
+                            permitido ? 'text-gray-900' : 'text-gray-500'
+                          }`}
+                        >
                           {formateado(indicador.value)}
                         </p>
-                        <p className="text-xs text-gray-500 truncate">{indicador.label}</p>
+                        <p className={`text-xs truncate ${permitido ? 'text-gray-500' : 'text-gray-400'}`}>
+                          {indicador.label}
+                        </p>
                       </div>
                     </button>
                   );
@@ -409,16 +453,21 @@ const DashboardMain = () => {
                       type="button"
                       onClick={() => permitido && navigate(acceso.path)}
                       disabled={!permitido}
+                      aria-disabled={!permitido}
                       title={permitido ? `Ir a ${acceso.label}` : 'Sin acceso a este módulo'}
                       className={`inline-flex items-center gap-1.5 rounded-md border px-2.5 py-1.5 text-xs font-medium transition-colors ${
                         permitido
                           ? 'border-gray-200 bg-white text-gray-700 hover:border-blue-300 hover:text-blue-700'
-                          : 'border-gray-200 bg-gray-50 text-gray-400 cursor-not-allowed'
+                          : 'border-gray-300 bg-gray-100 text-gray-400 grayscale cursor-not-allowed'
                       }`}
                     >
                       <acceso.icon className="h-3.5 w-3.5" />
                       {acceso.label}
-                      <ArrowRight className="h-3 w-3 opacity-60" />
+                      {permitido ? (
+                        <ArrowRight className="h-3 w-3 opacity-60" />
+                      ) : (
+                        <Lock className="h-3 w-3 opacity-60" />
+                      )}
                     </button>
                   );
                 })}
