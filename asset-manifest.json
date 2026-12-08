@@ -1,7 +1,7 @@
 {
   "files": {
     "main.css": "/FrontFolderSumma/static/css/main.c9b30801.css",
-    "main.js": "/FrontFolderSumma/static/js/main.402dc636.js",
+    "main.js": "/FrontFolderSumma/static/js/main.b0d75055.js",
     "static/media/scotiabank.png": "/FrontFolderSumma/static/media/scotiabank.fce3504fb77f16f3a2b8.png",
     "static/media/hsbc.jpg": "/FrontFolderSumma/static/media/hsbc.71696e75d6ba2e5cd436.jpg",
     "static/media/banorte.png": "/FrontFolderSumma/static/media/banorte.1fa6d0974b3c97750333.png",
@@ -16,6 +16,6 @@
   },
   "entrypoints": [
     "static/css/main.c9b30801.css",
-    "static/js/main.402dc636.js"
+    "static/js/main.b0d75055.js"
   ]
 }
