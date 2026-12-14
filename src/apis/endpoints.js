@@ -24,6 +24,11 @@ const id = (valor) => encodeURIComponent(valor);
 export const endpoints = {
   auth: {
     login: `${API}/Auth/login`,
+    loginDobleFactor: `${API}/Auth/login/2fa`,
+    dosFactor: `${API}/Auth/2fa`,
+    iniciarDosFactor: `${API}/Auth/2fa/iniciar`,
+    activarDosFactor: `${API}/Auth/2fa/activar`,
+    desactivarDosFactor: `${API}/Auth/2fa/desactivar`,
     refresh: `${API}/Auth/refresh`,
     logout: `${API}/Auth/logout`,
     me: `${API}/Auth/me`,

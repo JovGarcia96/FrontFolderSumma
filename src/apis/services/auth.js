@@ -27,9 +27,52 @@ export const authService = {
   },
 
   /**
-   * Cambia la contraseña del usuario autenticado. El backend exige la actual,
-   * aplica la política y revoca las sesiones: después hay que iniciar sesión.
+  * Cambia la contraseña del usuario autenticado. El backend exige la actual,
+  * aplica la política y revoca las sesiones: después hay que iniciar sesión.
+  */
+  /**
+   * Segundo paso del login: envía el token temporal que devolvió `login` y el
+   * código de 6 dígitos de Google Authenticator. Devuelve la misma respuesta
+   * que un login normal (token, usuario, permisos).
    */
+  async loginDobleFactor(tokenTemporal, codigo) {
+    try {
+      const { data } = await apiSinSesion.post(endpoints.auth.loginDobleFactor, {
+        tokenTemporal,
+        codigo: String(codigo).replace(/\s/g, ''),
+      });
+      return data;
+    } catch (error) {
+      throw toApiError(error, 'El código no es válido.');
+    }
+  },
+
+  /** Estado del doble factor del usuario autenticado. */
+  async estadoDobleFactor() {
+    const { data } = await api.get(endpoints.auth.dosFactor);
+    return data;
+  },
+
+  /** Genera el secreto y la URI otpauth para el QR (aún no queda activo). */
+  async iniciarDobleFactor() {
+    const { data } = await api.post(endpoints.auth.iniciarDosFactor);
+    return data;
+  },
+
+  /** Confirma el código del QR y activa el doble factor. */
+  async activarDobleFactor(codigo) {
+    const { data } = await api.post(endpoints.auth.activarDosFactor, {
+      codigo: String(codigo).replace(/\s/g, ''),
+    });
+    return data;
+  },
+
+  /** Quita el doble factor; el backend exige la contraseña actual. */
+  async desactivarDobleFactor(contrasena) {
+    const { data } = await api.post(endpoints.auth.desactivarDosFactor, { contrasena });
+    return data;
+  },
+
   async cambiarPassword(contrasenaActual, contrasenaNueva) {
     const { data } = await api.put(endpoints.auth.password, {
       contrasenaActual,

@@ -14,6 +14,7 @@ import {
   X,
   Camera,
   Trash2,
+  ShieldCheck,
 } from 'lucide-react';
 import { useSession } from '../../context/SessionContext';
 import { useBusqueda, useNotificaciones, useNotificacionesResumen } from '../../hooks/queries';
@@ -443,6 +444,18 @@ const Header = () => {
                     Configuración
                   </button>
                 )}
+
+                <button
+                  onClick={() => {
+                    setShowUserMenu(false);
+                    navigate('/seguridad/2fa');
+                  }}
+                  className="w-full px-4 py-2 text-left text-sm text-gray-700 hover:bg-gray-100 transition-colors flex items-center gap-2"
+                  data-testid="menu-doble-factor"
+                >
+                  <ShieldCheck className="h-4 w-4" />
+                  Doble factor (2FA)
+                </button>
 
                 <button
                   onClick={async () => {

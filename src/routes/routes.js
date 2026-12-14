@@ -14,6 +14,7 @@ import MisArchivos from '../components/mis_archivos/mis-archivos';
 import CambioPassword from '../components/cambio-password/cambio-password';
 import ControlExpedientes from '../components/control_expedientes/control-expedientes';
 import Sesiones from '../components/sesiones/sesiones';
+import DobleFactor from '../components/seguridad/doble_factor';
 
 /**
  * Rutas de la aplicación.
@@ -99,6 +100,12 @@ const routes = [
     Component: PanelControl,
     title: 'Panel de control',
     permiso: 'panel-control',
+  },
+  {
+    // Cualquier usuario autenticado puede activar su propio doble factor.
+    path: '/seguridad/2fa',
+    Component: DobleFactor,
+    title: 'Doble factor',
   },
   {
     path: '/notificaciones',

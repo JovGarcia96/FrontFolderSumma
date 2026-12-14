@@ -96,9 +96,9 @@ export const SessionProvider = ({ children }) => {
     [navigate, queryClient]
   );
 
-  const iniciarSesion = useCallback(
-    async (usuario, contrasena) => {
-      const data = await authService.login(usuario, contrasena);
+  /** Guarda los tokens y el contexto del usuario cuando el login se completa. */
+  const guardarSesion = useCallback(
+    (data) => {
       const nueva = tokenStorage.set({
         accessToken: data.token,
         refreshToken: data.refreshToken,
@@ -114,6 +114,29 @@ export const SessionProvider = ({ children }) => {
       return nueva;
     },
     [queryClient]
+  );
+
+  /**
+   * Primer paso del login. Si la cuenta tiene doble factor activo, la API no
+   * devuelve tokens: responde { requiereDobleFactor, tokenTemporal } y el
+   * componente de login pide el código antes de llamar a completarDobleFactor.
+   */
+  const iniciarSesion = useCallback(
+    async (usuario, contrasena) => {
+      const data = await authService.login(usuario, contrasena);
+      if (data?.requiereDobleFactor) return data;
+      return guardarSesion(data);
+    },
+    [guardarSesion]
+  );
+
+  /** Segundo paso: código de Google Authenticator; aquí sí se abre la sesión. */
+  const completarDobleFactor = useCallback(
+    async (tokenTemporal, codigo) => {
+      const data = await authService.loginDobleFactor(tokenTemporal, codigo);
+      return guardarSesion(data);
+    },
+    [guardarSesion]
   );
 
   const cerrarSesion = useCallback(
@@ -190,6 +213,7 @@ export const SessionProvider = ({ children }) => {
       validando: estado === 'validando',
       esAdministrador,
       iniciarSesion,
+      completarDobleFactor,
       cerrarSesion,
       hasPermiso,
       hasPermisoRecurso,
@@ -204,6 +228,7 @@ export const SessionProvider = ({ children }) => {
       estado,
       esAdministrador,
       iniciarSesion,
+      completarDobleFactor,
       cerrarSesion,
       hasPermiso,
       hasPermisoRecurso,

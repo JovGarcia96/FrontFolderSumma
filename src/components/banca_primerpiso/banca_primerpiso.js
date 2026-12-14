@@ -72,6 +72,7 @@ import useApiMutation from '../../hooks/useApiMutation';
 import { queryKeys } from '../../query/queryClient';
 import { useSession } from '../../context/SessionContext';
 import { normalizarTexto } from '../../utils/format';
+import { ExploradorCarpeta } from '../banca_compartido/explorador-carpeta';
 
 // Estados iniciales de los formularios (solo campos que acepta la API).
 const BANCA_FORM_VACIO = {
@@ -412,11 +413,13 @@ const BancaPrimerPiso = () => {
   // ── Gestión de carpetas ───────────────────────────────────────────────────
   const carpetasFiltradas = useMemo(() => {
     const termino = normalizarTexto(searchTerm);
+    // Solo carpetas principales: las subcarpetas se ven dentro de su carpeta.
     const lista = carpetas.filter(
       (carpeta) =>
-        !termino ||
-        normalizarTexto(carpeta.nombre).includes(termino) ||
-        normalizarTexto(carpeta.descripcion || '').includes(termino)
+        !carpeta.carpetaPadreId &&
+        (!termino ||
+          normalizarTexto(carpeta.nombre).includes(termino) ||
+          normalizarTexto(carpeta.descripcion || '').includes(termino))
     );
 
     const comparadores = {
@@ -1277,9 +1280,14 @@ const BancaPrimerPiso = () => {
                         className="bg-white border border-gray-200 rounded-lg p-4 hover:shadow-lg transition-all group relative cursor-pointer"
                       >
                         {/* Checkbox de selección */}
-                        <div className="absolute top-3 left-3 z-10">
+                        <div
+                          className="absolute top-3 left-3 z-20"
+                          onClick={(e) => e.stopPropagation()}
+                          onMouseDown={(e) => e.stopPropagation()}
+                        >
                           <input
                             type="checkbox"
+                            aria-label={`Seleccionar ${carpeta.nombre}`}
                             checked={selectedItems.includes(carpeta.id)}
                             onClick={(e) => e.stopPropagation()}
                             onChange={() => toggleSelectItem(carpeta.id)}
@@ -1287,18 +1295,21 @@ const BancaPrimerPiso = () => {
                           />
                         </div>
 
-                        {/* Botones de progreso y compartir */}
-                        <div className="absolute top-3 right-3 flex items-center gap-2 z-10">
+                        {/* Botones de progreso y compartir (solo icono para no encimarse con el checkbox) */}
+                        <div
+                          className="absolute top-3 right-3 flex items-center gap-1 z-10"
+                          onClick={(e) => e.stopPropagation()}
+                        >
                           <button
                             onClick={(e) => {
                               e.stopPropagation();
                               openProgressModal(carpeta);
                             }}
-                            className="flex items-center gap-1 px-2 py-1 text-xs text-purple-600 hover:bg-purple-50 rounded transition-colors"
+                            aria-label="Ver progreso de documentos"
+                            className="p-1 text-purple-600 hover:bg-purple-50 rounded transition-colors"
                             title="Ver progreso de documentos"
                           >
-                            <TrendingUp className="h-3 w-3" />
-                            Progreso
+                            <TrendingUp className="h-4 w-4" />
                           </button>
 
                           <button
@@ -1306,11 +1317,11 @@ const BancaPrimerPiso = () => {
                               e.stopPropagation();
                               openShareModal(carpeta);
                             }}
-                            className="flex items-center gap-1 px-2 py-1 text-xs text-blue-600 hover:bg-blue-50 rounded transition-colors"
+                            aria-label="Compartir carpeta"
+                            className="p-1 text-blue-600 hover:bg-blue-50 rounded transition-colors"
                             title="Compartir carpeta"
                           >
-                            <UserCheck className="h-3 w-3" />
-                            Compartir
+                            <UserCheck className="h-4 w-4" />
                           </button>
                         </div>
 
@@ -2820,92 +2831,20 @@ const BancaPrimerPiso = () => {
         onUpload={procesarSubida}
       />
 
-      {/* Detalle de carpeta con sus archivos */}
+      {/* Detalle de carpeta: subcarpetas, archivos y resumen (igual que Trámites Notariales) */}
       {showDetailModal && detailFolder && (
-        <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-          <div className="bg-white rounded-lg w-full max-w-3xl max-h-[90vh] overflow-y-auto">
-            <div className="flex items-center justify-between border-b border-gray-200 px-6 py-4">
-              <div className="flex items-center gap-3">
-                <FolderOpen className="h-6 w-6 text-blue-600" />
-                <div>
-                  <h3 className="text-lg font-semibold text-gray-900">{detailFolder.nombre}</h3>
-                  <p className="text-sm text-gray-500">
-                    {detailFolder.totalArchivos || 0} archivo(s) · {detailFolder.tamanoLegible}
-                  </p>
-                </div>
-              </div>
-              <button onClick={() => setShowDetailModal(false)} className="text-gray-400 hover:text-gray-600">
-                <X className="h-5 w-5" />
-              </button>
-            </div>
-
-            <div className="flex justify-end px-6 pt-4">
-              <button
-                onClick={() => openUploadModal(detailFolder.id)}
-                className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 text-white px-4 py-2 rounded-lg text-sm transition-colors"
-              >
-                <Upload className="h-4 w-4" />
-                Subir archivo aquí
-              </button>
-            </div>
-
-            <div className="p-6">
-              {cargandoDetalle ? (
-                <div className="flex items-center justify-center gap-2 py-10 text-gray-500">
-                  <Loader2 className="h-5 w-5 animate-spin" />
-                  <span className="text-sm">Cargando archivos…</span>
-                </div>
-              ) : detailFiles.length === 0 ? (
-                <p className="py-8 text-center text-sm text-gray-500">
-                  Esta carpeta todavía no tiene archivos.
-                </p>
-              ) : (
-                <div className="overflow-hidden rounded-lg border border-gray-200">
-                  <table className="w-full">
-                    <thead className="bg-gray-50 border-b border-gray-200">
-                      <tr>
-                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Archivo</th>
-                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Tamaño</th>
-                        <th className="text-left py-2 px-3 text-xs font-medium text-gray-900">Modificado</th>
-                        <th className="text-center py-2 px-3 text-xs font-medium text-gray-900">Acciones</th>
-                      </tr>
-                    </thead>
-                    <tbody className="divide-y divide-gray-100">
-                      {detailFiles.map((archivo) => (
-                        <tr key={archivo.id} className="hover:bg-gray-50">
-                          <td className="py-2 px-3">
-                            <div className="flex items-center gap-2">
-                              <FileText className="h-4 w-4 text-blue-500" />
-                              <span className="text-sm text-gray-900">{archivo.nombre}</span>
-                            </div>
-                          </td>
-                          <td className="py-2 px-3 text-sm text-gray-600">{archivo.size}</td>
-                          <td className="py-2 px-3 text-sm text-gray-600">{archivo.fechaModificacion}</td>
-                          <td className="py-2 px-3">
-                            <div className="flex items-center justify-center gap-1">
-                              <button
-                                onClick={() => descargarArchivoDetalle(archivo)}
-                                className="p-1 text-blue-600 hover:text-blue-800"
-                                title="Descargar"
-                              >
-                                <Download className="h-4 w-4" />
-                              </button>
-                              <button
-                                onClick={() => eliminarArchivoDetalle(archivo)}
-                                className="p-1 text-red-600 hover:text-red-800"
-                                title="Eliminar archivo"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </button>
-                            </div>
-                          </td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
-              )}
-            </div>
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/50 p-4">
+          <div className="w-full max-w-6xl overflow-y-auto rounded-lg bg-white max-h-[92vh]">
+            <ExploradorCarpeta
+              moduloOrigen="banca_primer_piso"
+              carpetaInicial={detailFolder}
+              acento="blue"
+              onClose={() => setShowDetailModal(false)}
+              onCompartir={(carpeta) => {
+                setShowDetailModal(false);
+                openShareModal(carpeta);
+              }}
+            />
           </div>
         </div>
       )}

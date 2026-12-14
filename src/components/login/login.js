@@ -13,8 +13,10 @@ import {
   User,
   Lock,
   ArrowRight,
+  ArrowLeft,
   X,
   ShieldAlert,
+  ShieldCheck,
 } from 'lucide-react';
 import { toast, Toaster } from "react-hot-toast";
 
@@ -211,7 +213,7 @@ const AnimatedLetters = ({ text, className = "" }) => {
 const Login = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { iniciarSesion, autenticado, requiereCambioPassword } = useSession();
+  const { iniciarSesion, completarDobleFactor, autenticado, requiereCambioPassword } = useSession();
   const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({ username: '', password: '' });
   const [errors, setErrors] = useState({ username: '', password: '' });
@@ -221,6 +223,11 @@ const Login = () => {
   const [showRecovery, setShowRecovery] = useState(false);
   // Aviso de cuenta bloqueada por un administrador (modal, no toast).
   const [bloqueo, setBloqueo] = useState(null);
+  // Segundo paso: cuando la cuenta tiene doble factor, aquí se guarda el token
+  // temporal que devolvió el login y el código que escribe el usuario.
+  const [paso2fa, setPaso2fa] = useState(null);
+  const [codigo2fa, setCodigo2fa] = useState('');
+  const [error2fa, setError2fa] = useState('');
 
   // Si la sesión sigue vigente, no tiene sentido mostrar el formulario.
   useEffect(() => {
@@ -278,6 +285,15 @@ const Login = () => {
     try {
       const sesion = await iniciarSesion(formData.username, formData.password);
 
+      // La cuenta tiene doble factor: no hay sesión todavía, se pide el código.
+      if (sesion?.requiereDobleFactor) {
+        setPaso2fa({ tokenTemporal: sesion.tokenTemporal, usuario: sesion.usuario });
+        setCodigo2fa('');
+        setError2fa('');
+        toast('Escribe el código de 6 dígitos de tu app autenticadora.', { duration: 5000 });
+        return;
+      }
+
       // Contraseña temporal o vencida (más de Security:DiasCambioPassword):
       // no se entra a los módulos hasta renovarla.
       if (sesion?.requiereCambioPassword) {
@@ -307,6 +323,37 @@ const Login = () => {
       // El mensaje queda visible bajo el campo (no solo en el toast) para que
       // el usuario sepa por qué no pasó: credenciales, cuenta bloqueada o inactiva.
       setErrors((prev) => ({ ...prev, password: mensaje }));
+    } finally {
+      setIsLoading(false);
+    }
+  };
+
+  /** Segundo paso: valida el código de Google Authenticator y abre la sesión. */
+  const handleVerificarDobleFactor = async (e) => {
+    e.preventDefault();
+    const codigo = codigo2fa.replace(/\s/g, '');
+    if (!/^\d{6}$/.test(codigo)) {
+      setError2fa('El código debe tener 6 dígitos.');
+      return;
+    }
+
+    setIsLoading(true);
+    try {
+      const sesion = await completarDobleFactor(paso2fa.tokenTemporal, codigo);
+      setPaso2fa(null);
+      if (sesion?.requiereCambioPassword) {
+        toast('Debes cambiar tu contraseña antes de continuar.', { duration: 5000 });
+        navigate('/cambiar-password', { replace: true });
+        return;
+      }
+      toast.success('Inicio de sesión exitoso.');
+      const destino = location.state?.desde?.pathname || '/dashboard';
+      navigate(destino, { replace: true });
+    } catch (error) {
+      const mensaje =
+        error instanceof ApiError ? error.message : 'El código no es válido.';
+      setError2fa(mensaje);
+      setCodigo2fa('');
     } finally {
       setIsLoading(false);
     }
@@ -392,6 +439,89 @@ const Login = () => {
             </p>
           </div>
 
+          {paso2fa ? (
+            /* Segundo paso del login: código de Google Authenticator */
+            <form onSubmit={handleVerificarDobleFactor} className="space-y-6" data-testid="formulario-2fa">
+              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+                <div className="mb-1 flex items-center gap-2 font-semibold">
+                  <ShieldCheck className="h-5 w-5" />
+                  Verificación en dos pasos
+                </div>
+                <p>
+                  Abre Google Authenticator (o Microsoft Authenticator) y escribe el código
+                  de 6 dígitos de la cuenta <strong>{paso2fa.usuario}</strong>.
+                </p>
+              </div>
+
+              <div className="space-y-2">
+                <Label htmlFor="codigo2fa" className="text-gray-700 font-medium">
+                  Código de verificación
+                </Label>
+                <div className="relative">
+                  <ShieldCheck className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                  <Input
+                    id="codigo2fa"
+                    name="codigo2fa"
+                    type="text"
+                    inputMode="numeric"
+                    autoComplete="one-time-code"
+                    maxLength={7}
+                    value={codigo2fa}
+                    onChange={(e) => {
+                      setCodigo2fa(e.target.value.replace(/[^\d\s]/g, ''));
+                      if (error2fa) setError2fa('');
+                    }}
+                    className={cn(
+                      "pl-10 h-12 border-2 tracking-[0.4em] text-lg font-semibold transition-colors",
+                      error2fa
+                        ? "border-red-500 focus:border-red-500"
+                        : "border-gray-300 focus:border-blue-500"
+                    )}
+                    placeholder="000000"
+                    autoFocus
+                    disabled={isLoading}
+                  />
+                </div>
+                {error2fa && (
+                  <p className="text-sm text-red-600 flex items-center gap-1">{error2fa}</p>
+                )}
+              </div>
+
+              <Button
+                type="submit"
+                className="w-full h-12 bg-gradient-to-r from-blue-600 to-blue-700 hover:from-blue-700 hover:to-blue-800 text-white font-semibold text-base transition-all duration-200"
+                disabled={isLoading}
+              >
+                {isLoading ? (
+                  <div className="flex items-center gap-2">
+                    <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
+                    Verificando...
+                  </div>
+                ) : (
+                  <div className="flex items-center gap-2">
+                    Verificar código
+                    <ShieldCheck className="h-4 w-4" />
+                  </div>
+                )}
+              </Button>
+
+              <Button
+                type="button"
+                variant="ghost"
+                className="w-full text-gray-600"
+                onClick={() => {
+                  setPaso2fa(null);
+                  setCodigo2fa('');
+                  setError2fa('');
+                  setFormData((prev) => ({ ...prev, password: '' }));
+                }}
+                disabled={isLoading}
+              >
+                <ArrowLeft className="mr-2 h-4 w-4" />
+                Volver a usuario y contraseña
+              </Button>
+            </form>
+          ) : (
           <form onSubmit={handleLogin} className="space-y-6">
             {/* Campo de usuario */}
             <div className="space-y-2">
@@ -480,6 +610,7 @@ const Login = () => {
               )}
             </Button>
           </form>
+          )}
 
           {/* Información adicional */}
           <div className="text-center text-sm text-gray-500">
