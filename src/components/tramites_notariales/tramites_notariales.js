@@ -81,6 +81,7 @@ import useApiMutation from '../../hooks/useApiMutation';
 import { queryKeys } from '../../query/queryClient';
 import tramitesService from '../../apis/services/tramites';
 import { archivosService, carpetasService, guardarBlob } from '../../apis/services/archivos';
+import VisorDocumentoModal from './visor_documento_modal';
 import comparticionesService from '../../apis/services/comparticiones';
 import { nivelesAccesoService } from '../../apis/services/catalogos';
 import {
@@ -1222,6 +1223,8 @@ const TramitesNotariales = () => {
 
   // Estado para el modal de documento
   const [showDocumentModal, setShowDocumentModal] = useState(false);
+  // Carpeta del documento abierto en el visor (para reemplazar o eliminarlo ahí mismo).
+  const [documentoCarpeta, setDocumentoCarpeta] = useState(null);
   const [selectedDocument, setSelectedDocument] = useState(null);
   // Estado para drag & drop
   const [isDragging, setIsDragging] = useState(false);
@@ -2386,10 +2389,13 @@ const TramitesNotariales = () => {
   };
 
   // Sube el archivo y liga/actualiza el DocumentoTramite del requisito.
-  const handleDocumentFileUpload = (document, file, carpeta) => {
+  // Con { reemplazar: true } (desde el visor) la versión anterior del archivo se
+  // borra de la carpeta para no dejar binarios huérfanos.
+  const handleDocumentFileUpload = (document, file, carpeta, { reemplazar = false } = {}) => {
     const destino = carpeta || selectedSubfolder || selectedFolder;
     if (!destino || !document || !file) return;
 
+    const archivoAnterior = reemplazar ? document.archivoId : null;
     const clave = `${destino.id}-${document.id}`;
     setSubida({ clave, porcentaje: 0 });
 
@@ -2402,8 +2408,34 @@ const TramitesNotariales = () => {
       },
       {
         onSuccess: (resultado) => {
-          toast.success(`"${file.name}" se adjuntó a ${document.name}`);
+          toast.success(
+            reemplazar
+              ? `Se actualizó "${document.name}" con "${file.name}"`
+              : `"${file.name}" se adjuntó a ${document.name}`
+          );
           setSubida(null);
+
+          // El documento del visor apunta al archivo nuevo y muestra el nombre real.
+          const nuevoArchivoId =
+            resultado?.tramite?.archivoId ?? resultado?.subida?.archivo?.id ?? resultado?.subida?.id ?? null;
+          setSelectedDocument((actual) =>
+            actual && actual.id === document.id
+              ? {
+                  ...actual,
+                  archivoId: nuevoArchivoId ?? actual.archivoId,
+                  status: 'present',
+                  nombreArchivo: file.name,
+                  nombreArchivoOriginal: file.name,
+                  tamanoArchivo: file.size,
+                  tipoMime: file.type || actual.tipoMime,
+                }
+              : actual
+          );
+
+          // La versión anterior ya no pertenece al expediente.
+          if (archivoAnterior && nuevoArchivoId && archivoAnterior !== nuevoArchivoId) {
+            archivosService.eliminar(archivoAnterior).catch(() => {});
+          }
 
           // Si el OCR o la vigencia dejan el documento vencido, se avisa de inmediato.
           const tramite = resultado?.tramite;
@@ -2536,10 +2568,42 @@ const TramitesNotariales = () => {
     }
   };
 
-  // Función para ver documento
-  const handleView = (document) => {
+  // Abre el visor del documento dentro del módulo (sin salir a otra pestaña).
+  const handleView = (document, carpeta) => {
     setSelectedDocument(document);
+    setDocumentoCarpeta(carpeta || selectedSubfolder || selectedFolder || null);
     setShowDocumentModal(true);
+  };
+
+  // Renombra el archivo del documento y lo refleja en el expediente.
+  const renombrarDocumento = useApiMutation(
+    async ({ document, nombre }) => {
+      if (!document?.archivoId) throw new Error('El documento aún no tiene archivo');
+      const limpio = nombre.trim();
+      if (!limpio) throw new Error('Escribe el nombre del archivo');
+      await archivosService.renombrar(document.archivoId, limpio);
+      if (document.documentoId) {
+        await tramitesService.actualizar(document.documentoId, { nombreArchivoOriginal: limpio });
+      }
+      return limpio;
+    },
+    { invalidate: CLAVES_DOCUMENTOS }
+  );
+
+  const handleRenameDocumentFile = (nombre) => {
+    if (!selectedDocument) return;
+    renombrarDocumento.mutate(
+      { document: selectedDocument, nombre },
+      {
+        onSuccess: (limpio) => {
+          toast.success(`Ahora el documento se llama "${limpio}"`);
+          setSelectedDocument((actual) =>
+            actual ? { ...actual, nombreArchivo: limpio, nombreArchivoOriginal: limpio } : actual
+          );
+        },
+        onError: (e) => toast.error(e.message || 'No se pudo renombrar el archivo'),
+      }
+    );
   };
 
   // Función para descargar documento
@@ -2560,6 +2624,7 @@ const TramitesNotariales = () => {
   const closeModal = () => {
     setShowDocumentModal(false);
     setSelectedDocument(null);
+    setDocumentoCarpeta(null);
   };
   // Modal de gestión de permisos
   const PermissionsModal = () => {
@@ -3307,111 +3372,36 @@ const TramitesNotariales = () => {
     );
   };
 
-  // Modal de documento
-  const DocumentModal = () => {
+  // Modal de documento: visor dentro del módulo con vista previa y edición.
+  // Se dibuja con una función (no como componente anidado) para que el visor no
+  // se vuelva a montar en cada render del módulo y conserve zoom y edición.
+  const renderDocumentModal = () => {
     if (!showDocumentModal || !selectedDocument) return null;
 
+    const carpeta = documentoCarpeta || selectedSubfolder || selectedFolder;
+    const claveSubida = carpeta && selectedDocument ? `${carpeta.id}-${selectedDocument.id}` : null;
+
     return (
-      <div className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-50 p-4">
-        <div className="bg-white rounded-lg max-w-4xl w-full max-h-[90vh] flex flex-col">
-          {/* Header del modal */}
-          <div className="flex items-center justify-between p-6 border-b border-gray-200">
-            <div className="flex items-center gap-3">
-              <div className={`p-2 rounded-lg ${getDocumentIconColor(selectedDocument.color)}`}>
-                <selectedDocument.icon className="h-6 w-6" />
-              </div>
-              <div>
-                <h3 className="text-lg font-semibold text-gray-900">
-                  {selectedDocument.name}
-                </h3>
-                <p className="text-sm text-gray-600">
-                  {selectedDocument.description}
-                </p>
-              </div>
-            </div>
-            <div className="flex items-center gap-2">
-              <button className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                <ZoomOut className="h-5 w-5 text-gray-600" />
-              </button>
-              <button className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                <ZoomIn className="h-5 w-5 text-gray-600" />
-              </button>
-              <button className="p-2 hover:bg-gray-100 rounded-lg transition-colors">
-                <Rotate className="h-5 w-5 text-gray-600" />
-              </button>
-              <button 
-                onClick={closeModal}
-                className="p-2 hover:bg-gray-100 rounded-lg transition-colors"
-              >
-                <X className="h-5 w-5 text-gray-600" />
-              </button>
-            </div>
-          </div>
-
-          {/* Contenido del documento */}
-          <div className="flex-1 p-6 overflow-auto">
-            {selectedDocument.archivoId ? (
-              <div className="bg-gray-100 rounded-lg p-8 text-center min-h-[400px] flex items-center justify-center">
-                <div>
-                  <selectedDocument.icon className="h-16 w-16 text-gray-400 mx-auto mb-4" />
-                  <h4 className="text-lg font-medium text-gray-900 mb-2">
-                    Vista previa del documento
-                  </h4>
-                  <p className="text-gray-600 mb-4">
-                    {selectedDocument.name}
-                  </p>
-                  <p className="text-sm text-gray-500">
-                    Aquí se mostraría el contenido del documento PDF o imagen
-                  </p>
-                </div>
-              </div>
-            ) : (
-              <div className="bg-red-50 rounded-lg p-8 text-center min-h-[400px] flex items-center justify-center">
-                <div>
-                  <AlertCircle className="h-16 w-16 text-red-400 mx-auto mb-4" />
-                  <h4 className="text-lg font-medium text-red-900 mb-2">
-                    Documento no disponible
-                  </h4>
-                  <p className="text-red-600 mb-4">
-                    Este documento aún no ha sido subido
-                  </p>
-                  <button
-                    onClick={() => {
-                      closeModal();
-                      handleUpload(selectedDocument);
-                    }}
-                    className="bg-red-600 text-white px-4 py-2 rounded-lg hover:bg-red-700 transition-colors"
-                  >
-                    Subir documento
-                  </button>
-                </div>
-              </div>
-            )}
-          </div>
-
-          {/* Footer del modal */}
-          <div className="flex items-center justify-between p-6 border-t border-gray-200">
-            <div className="flex items-center gap-2">
-              {getDocumentStatusBadge(selectedDocument.status)}
-            </div>
-            <div className="flex items-center gap-2">
-              <button
-                onClick={() => handleDownload(selectedDocument)}
-                className="flex items-center gap-2 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors"
-              >
-                <Download className="h-4 w-4" />
-                Descargar
-              </button>
-              <button
-                onClick={closeModal}
-                className="px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors"
-              >
-                Cerrar
-              </button>
-            </div>
-          </div>
-        </div>
-      </div>
+      <VisorDocumentoModal
+        documento={selectedDocument}
+        onClose={closeModal}
+        onDescargar={handleDownload}
+        onSubir={(documento) => {
+          closeModal();
+          handleUpload(documento);
+        }}
+        onReemplazar={(file) =>
+          handleDocumentFileUpload(selectedDocument, file, carpeta, { reemplazar: true })
+        }
+        onRenombrar={handleRenameDocumentFile}
+        onEliminar={(documento) => {
+          handleDeleteDocument(documento, carpeta);
+          closeModal();
+        }}
+        subida={subida && subida.clave === claveSubida ? subida : null}
+        reemplazando={subirDocumento.isPending}
+        guardandoNombre={renombrarDocumento.isPending}
+      />
     );
   };
 
@@ -3567,7 +3557,7 @@ const TramitesNotariales = () => {
                         
                         <div className="flex gap-2">
                           <button
-                            onClick={() => handleView(document)}
+                            onClick={() => handleView(document, selectedFolder)}
                             className="flex-1 flex items-center justify-center gap-2 border border-gray-300 text-gray-700 py-2 px-3 rounded-lg hover:bg-gray-50 transition-colors"
                           >
                             <Eye className="h-4 w-4" />
@@ -3777,7 +3767,7 @@ const TramitesNotariales = () => {
                             Subir
                           </button>
                           <button
-                            onClick={() => handleView(document)}
+                            onClick={() => handleView(document, selectedFolder)}
                             className="w-full px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center justify-center gap-2"
                           >
                             <Eye className="h-4 w-4" />
@@ -4530,7 +4520,7 @@ const TramitesNotariales = () => {
         subida={subida}
         onFileUpload={(document, file) => handleDocumentFileUpload(document, file, selectedSubfolder)}
         onFileDelete={(document) => handleDeleteDocument(document, selectedSubfolder)}
-        onFileView={handleOpenDocumentFile}
+        onFileView={(document) => handleView(document, selectedSubfolder)}
         onFileDownload={handleDownload}
         onSaveText={(document, valorTexto) => handleSaveTextDocument(selectedSubfolder, document, valorTexto)}
         onRenameFolder={() => openRenameModal(selectedSubfolder)}
@@ -5446,7 +5436,7 @@ const TramitesNotariales = () => {
       </div>
 
       {/* Modales */}
-      <DocumentModal />
+      {renderDocumentModal()}
       <MassUploadModal />
       <PermissionsModal />
       <CreateMainFolderModal />
