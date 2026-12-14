@@ -42,6 +42,8 @@ const DobleFactor = () => {
   const [contrasena, setContrasena] = useState('');
   const [mostrarDesactivar, setMostrarDesactivar] = useState(false);
   const [trabajando, setTrabajando] = useState(false);
+  // Aviso de "cierra sesión y vuelve a entrar" tras activar.
+  const [recienActivado, setRecienActivado] = useState(false);
 
   const estadoQuery = useQuery({
     queryKey: ['doble-factor', usuario?.idUsuario],
@@ -74,6 +76,7 @@ const DobleFactor = () => {
     setTrabajando(true);
     try {
       const datos = await authService.iniciarDobleFactor();
+      setRecienActivado(false);
       setSecreto(datos.secreto || '');
       setCodigo('');
       toast.success('Escanea el código QR con tu app autenticadora.');
@@ -95,6 +98,7 @@ const DobleFactor = () => {
     try {
       await authService.activarDobleFactor(limpio);
       toast.success('Doble factor activado. El próximo inicio de sesión pedirá el código.');
+      setRecienActivado(true);
       setSecreto('');
       setCodigo('');
       queryClient.invalidateQueries({ queryKey: ['doble-factor'] });
@@ -115,6 +119,7 @@ const DobleFactor = () => {
     try {
       await authService.desactivarDobleFactor(contrasena);
       toast.success('Doble factor desactivado.');
+      setRecienActivado(false);
       setMostrarDesactivar(false);
       setContrasena('');
       setSecreto('');
@@ -162,12 +167,24 @@ const DobleFactor = () => {
                 <ShieldCheck className="h-6 w-6 text-blue-700" />
               </div>
               <div>
-                <h1 className="text-2xl font-bold text-gray-900">Verificación en dos pasos</h1>
+                <h1 className="text-2xl font-bold text-gray-900">
+                  Doble factor (Google Authenticator)
+                </h1>
                 <p className="text-sm text-gray-600">
-                  Protege tu cuenta con Google Authenticator o Microsoft Authenticator. Además de
-                  la contraseña, el sistema pedirá un código de 6 dígitos que cambia cada 30 segundos.
+                  Esta página solo sirve para activar o desactivar la protección. El código de 6
+                  dígitos se pide en la pantalla de inicio de sesión, justo después de tu
+                  contraseña, y únicamente cuando el doble factor está activo.
                 </p>
               </div>
+            </div>
+
+            <div className="mb-6 flex items-start gap-3 rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
+              <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" />
+              <p>
+                ¿No ves la pantalla de Google al entrar? Es porque todavía no confirmaste la
+                activación aquí abajo: hay que escanear el QR, escribir el código de 6 dígitos y
+                pulsar <strong>Activar</strong>. Después cierra sesión y vuelve a entrar para verla.
+              </p>
             </div>
 
             {estadoQuery.isLoading ? (
@@ -211,7 +228,7 @@ const DobleFactor = () => {
                                 ? new Date(estado.verificadoEn).toLocaleString('es-MX')
                                 : '—'
                             }`
-                          : 'Solo se pide la contraseña para entrar.'}
+                          : 'Solo se pide la contraseña para entrar. Actívalo para que el login pida el código de Google.'}
                       </p>
                     </div>
                   </div>
@@ -241,6 +258,19 @@ const DobleFactor = () => {
                   )}
                 </div>
 
+                {recienActivado && (
+                  <div
+                    className="mb-6 flex items-start gap-3 rounded-xl border border-emerald-200 bg-emerald-50 p-4 text-sm text-emerald-800"
+                    data-testid="aviso-activado"
+                  >
+                    <CheckCircle2 className="mt-0.5 h-5 w-5 shrink-0" />
+                    <p>
+                      Doble factor activado. Cierra sesión y vuelve a entrar: verás la pantalla de
+                      Google Authenticator antes del dashboard.
+                    </p>
+                  </div>
+                )}
+
                 {/* Paso a paso */}
                 <div className="mb-6 rounded-xl border border-gray-200 bg-white p-6">
                   <h2 className="mb-3 text-sm font-semibold uppercase tracking-wide text-gray-500">
@@ -250,7 +280,7 @@ const DobleFactor = () => {
                     {[
                       ['1', 'Instala la app', 'Descarga Google Authenticator en tu teléfono.'],
                       ['2', 'Escanea el QR', 'O escribe el secreto manualmente en la app.'],
-                      ['3', 'Confirma el código', 'Escribe los 6 dígitos para terminar.'],
+                      ['3', 'Confirma el código', 'Escribe los 6 dígitos para terminar. Desde el siguiente login se pedirá en la pantalla de acceso.'],
                     ].map(([numero, titulo, texto]) => (
                       <li key={numero} className="rounded-lg border border-gray-200 p-4">
                         <span className="mb-2 inline-flex h-7 w-7 items-center justify-center rounded-full bg-blue-100 text-sm font-semibold text-blue-700">
