@@ -216,7 +216,13 @@ const AnimatedLetters = ({ text, className = "" }) => {
 const Login = () => {
   const navigate = useNavigate();
   const location = useLocation();
-  const { iniciarSesion, completarDobleFactor, autenticado, requiereCambioPassword } = useSession();
+  const {
+    iniciarSesion,
+    completarDobleFactor,
+    autenticado,
+    requiereCambioPassword,
+    requiereConfigurarDobleFactor,
+  } = useSession();
   const [showPassword, setShowPassword] = useState(false);
   const [formData, setFormData] = useState({ username: '', password: '' });
   const [errors, setErrors] = useState({ username: '', password: '' });
@@ -237,9 +243,15 @@ const Login = () => {
   // Si la sesión sigue vigente, no tiene sentido mostrar el formulario.
   useEffect(() => {
     if (autenticado) {
-      navigate(requiereCambioPassword ? '/cambiar-password' : '/dashboard', { replace: true });
+      // Usuario nuevo o primer ingreso: primero vincula Google Authenticator.
+      const destino = requiereCambioPassword
+        ? '/cambiar-password'
+        : requiereConfigurarDobleFactor
+          ? '/seguridad/2fa'
+          : '/dashboard';
+      navigate(destino, { replace: true });
     }
-  }, [autenticado, requiereCambioPassword, navigate]);
+  }, [autenticado, requiereCambioPassword, requiereConfigurarDobleFactor, navigate]);
 
   // Mensaje enviado por ProtectedRoute o por el cierre de sesión automático.
   // El cierre por inactividad además deja el texto en sessionStorage, porque la
@@ -305,6 +317,13 @@ const Login = () => {
       if (sesion?.requiereCambioPassword) {
         toast('Debes cambiar tu contraseña antes de continuar.', { duration: 5000 });
         navigate('/cambiar-password', { replace: true });
+        return;
+      }
+
+      // Cuenta nueva o primer ingreso: activa el doble factor antes de entrar.
+      if (sesion?.requiereConfigurarDobleFactor) {
+        toast('Activa el doble factor de Google para poder entrar.', { duration: 6000 });
+        navigate('/seguridad/2fa', { replace: true });
         return;
       }
 

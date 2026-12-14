@@ -50,7 +50,13 @@ const SinAcceso = ({ permiso, soloSuperAdmin = false }) => (
  *    módulo que fallaría con 403 en cada petición.
  */
 const ProtectedRoute = ({ children, permiso, soloSuperAdmin = false }) => {
-  const { estado, hasPermiso, esAdministrador, requiereCambioPassword } = useSession();
+  const {
+    estado,
+    hasPermiso,
+    esAdministrador,
+    requiereCambioPassword,
+    requiereConfigurarDobleFactor,
+  } = useSession();
   const location = useLocation();
 
   if (estado === 'validando') return <CargandoSesion />;
@@ -62,6 +68,12 @@ const ProtectedRoute = ({ children, permiso, soloSuperAdmin = false }) => {
   // Contraseña vencida o temporal: no se puede usar ningún módulo hasta cambiarla.
   if (requiereCambioPassword && location.pathname !== '/cambiar-password') {
     return <Navigate to="/cambiar-password" replace />;
+  }
+
+  // Usuario nuevo o primer ingreso: no entra a ningún módulo hasta vincular
+  // Google Authenticator. El QR se ve en /seguridad/2fa, que es la única salida.
+  if (requiereConfigurarDobleFactor && location.pathname !== '/seguridad/2fa') {
+    return <Navigate to="/seguridad/2fa" replace />;
   }
 
   if (soloSuperAdmin && !esAdministrador) {

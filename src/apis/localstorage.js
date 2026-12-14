@@ -29,6 +29,7 @@ const normalizar = (valor) => {
     permissions,
     permissionsResource,
     requiereCambioPassword,
+    requiereConfigurarDobleFactor,
   } = valor;
 
   if (!accessToken) return null;
@@ -45,6 +46,8 @@ const normalizar = (valor) => {
       : [],
     // La bandera se refresca en cada login/me; no concede permisos por sí sola.
     requiereCambioPassword: Boolean(requiereCambioPassword),
+    // true mientras el usuario nuevo (o en su primer ingreso) no active el 2FA.
+    requiereConfigurarDobleFactor: Boolean(requiereConfigurarDobleFactor),
   };
 };
 

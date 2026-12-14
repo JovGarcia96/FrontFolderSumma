@@ -55,6 +55,7 @@ export const SessionProvider = ({ children }) => {
           permissions: data.permisos,
           permissionsResource: data.permisosRecurso,
           requiereCambioPassword: data.requiereCambioPassword,
+          requiereConfigurarDobleFactor: data.requiereConfigurarDobleFactor,
           expiresAt: data.expiraEn || tokenStorage.get()?.expiresAt,
         });
         if (vigente) {
@@ -107,6 +108,7 @@ export const SessionProvider = ({ children }) => {
         permissions: data.permisos,
         permissionsResource: data.permisosRecurso,
         requiereCambioPassword: data.requiereCambioPassword,
+        requiereConfigurarDobleFactor: data.requiereConfigurarDobleFactor,
       });
       setSesion(nueva);
       setEstado('autenticado');
@@ -138,6 +140,18 @@ export const SessionProvider = ({ children }) => {
     },
     [guardarSesion]
   );
+
+  /**
+   * Tras confirmar el código en /seguridad/2fa se limpia la bandera de activación
+   * obligatoria para que el guard de rutas deje entrar a los módulos.
+   */
+  const marcarDobleFactorActivado = useCallback(() => {
+    const actual = tokenStorage.get();
+    if (!actual) return null;
+    const actualizada = tokenStorage.update({ requiereConfigurarDobleFactor: false });
+    setSesion(actualizada);
+    return actualizada;
+  }, []);
 
   const cerrarSesion = useCallback(
     async ({ silencioso = false, motivo = 'manual' } = {}) => {
@@ -177,6 +191,7 @@ export const SessionProvider = ({ children }) => {
   const permisosRecurso = useMemo(() => sesion?.permissionsResource || [], [sesion]);
   const usuario = sesion?.user || null;
   const requiereCambioPassword = Boolean(sesion?.requiereCambioPassword);
+  const requiereConfigurarDobleFactor = Boolean(sesion?.requiereConfigurarDobleFactor);
 
   const esAdministrador =
     normalizarTexto(usuario?.rol || '') === 'administrador' ||
@@ -208,12 +223,14 @@ export const SessionProvider = ({ children }) => {
       permisos,
       permisosRecurso,
       requiereCambioPassword,
+      requiereConfigurarDobleFactor,
       estado,
       autenticado: estado === 'autenticado',
       validando: estado === 'validando',
       esAdministrador,
       iniciarSesion,
       completarDobleFactor,
+      marcarDobleFactorActivado,
       cerrarSesion,
       hasPermiso,
       hasPermisoRecurso,
@@ -225,10 +242,12 @@ export const SessionProvider = ({ children }) => {
       permisos,
       permisosRecurso,
       requiereCambioPassword,
+      requiereConfigurarDobleFactor,
       estado,
       esAdministrador,
       iniciarSesion,
       completarDobleFactor,
+      marcarDobleFactorActivado,
       cerrarSesion,
       hasPermiso,
       hasPermisoRecurso,

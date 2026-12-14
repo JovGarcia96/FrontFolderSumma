@@ -50,7 +50,7 @@ const botonGoogle = {
 const DobleFactor = () => {
   const navigate = useNavigate();
   const queryClient = useQueryClient();
-  const { usuario } = useSession();
+  const { usuario, requiereConfigurarDobleFactor, marcarDobleFactorActivado } = useSession();
 
   const [qr, setQr] = useState('');
   const [secreto, setSecreto] = useState('');
@@ -113,11 +113,18 @@ const DobleFactor = () => {
     setTrabajando(true);
     try {
       await authService.activarDobleFactor(limpio);
-      toast.success('Doble factor activado. El próximo inicio de sesión pedirá el código.');
-      setRecienActivado(true);
       setSecreto('');
       setCodigo('');
       queryClient.invalidateQueries({ queryKey: ['doble-factor'] });
+      // La activación deja de ser obligatoria: el guard de rutas ya deja pasar.
+      marcarDobleFactorActivado();
+      if (obligatorio) {
+        toast.success('Doble factor activado. Ya puedes usar FinDrive.');
+        navigate('/dashboard', { replace: true });
+        return;
+      }
+      toast.success('Doble factor activado. El próximo inicio de sesión pedirá el código.');
+      setRecienActivado(true);
     } catch (error) {
       toast.error(error instanceof ApiError ? error.message : 'El código no es válido.');
     } finally {
@@ -158,6 +165,9 @@ const DobleFactor = () => {
 
   const habilitado = Boolean(estado?.habilitado);
   const enProceso = Boolean(secreto);
+  // Cuenta nueva o primer ingreso: la activación es obligatoria y esta pantalla
+  // es la única a la que el usuario puede entrar hasta vincular la app.
+  const obligatorio = Boolean(requiereConfigurarDobleFactor) || Boolean(estado?.obligatorio);
 
   return (
     <div className="flex h-screen" style={{ backgroundColor: GOOGLE.fondo }}>
@@ -167,16 +177,22 @@ const DobleFactor = () => {
         <Header />
 
         <div className="flex h-12 items-center border-b bg-white px-6" style={{ borderColor: GOOGLE.borde }}>
-          <button
-            onClick={() => navigate('/dashboard')}
-            className="flex items-center gap-2 text-sm font-medium transition-colors"
-            style={{ color: GOOGLE.textoSuave }}
-            onMouseEnter={(e) => { e.currentTarget.style.color = GOOGLE.azul; }}
-            onMouseLeave={(e) => { e.currentTarget.style.color = GOOGLE.textoSuave; }}
-          >
-            <ArrowLeft className="h-4 w-4" />
-            Volver al Inicio
-          </button>
+          {obligatorio ? (
+            <span className="text-sm font-medium" style={{ color: GOOGLE.textoSuave }}>
+              Completa la activación para entrar a FinDrive
+            </span>
+          ) : (
+            <button
+              onClick={() => navigate('/dashboard')}
+              className="flex items-center gap-2 text-sm font-medium transition-colors"
+              style={{ color: GOOGLE.textoSuave }}
+              onMouseEnter={(e) => { e.currentTarget.style.color = GOOGLE.azul; }}
+              onMouseLeave={(e) => { e.currentTarget.style.color = GOOGLE.textoSuave; }}
+            >
+              <ArrowLeft className="h-4 w-4" />
+              Volver al Inicio
+            </button>
+          )}
         </div>
 
         <div className="flex-1 overflow-y-auto px-4 py-8">
@@ -216,8 +232,25 @@ const DobleFactor = () => {
               <GoogleBarra className="h-1 w-full" />
             </div>
 
+            {/* Activación obligatoria: cuenta nueva o primer inicio de sesión */}
+            {obligatorio && (
+              <div
+                className="mb-6 flex items-start gap-3 rounded-xl p-4 text-sm"
+                style={{ backgroundColor: GOOGLE.amarilloSuave, color: '#8A5A00', border: '1px solid #FEEFC3' }}
+                data-testid="aviso-obligatorio"
+              >
+                <ShieldCheck className="mt-0.5 h-5 w-5 shrink-0" style={{ color: '#F9AB00' }} />
+                <p>
+                  <strong>Activación obligatoria.</strong> Es tu primer inicio de sesión, así que
+                  antes de entrar a los módulos debes vincular Google Authenticator: escanea el QR,
+                  escribe el código de 6 dígitos y pulsa <strong>Activar</strong>. Al terminar
+                  entrarás directo al inicio.
+                </p>
+              </div>
+            )}
+
             {/* Aviso de por qué no aparece la pantalla al entrar (solo si aún no está activo) */}
-            {!habilitado && (
+            {!habilitado && !obligatorio && (
               <div
                 className="mb-6 flex items-start gap-3 rounded-xl p-4 text-sm"
                 style={{ backgroundColor: GOOGLE.azulSuave, color: '#174EA6' }}
