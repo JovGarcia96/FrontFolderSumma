@@ -17,11 +17,25 @@ import {
   X,
   ShieldAlert,
   ShieldCheck,
+  KeyRound,
 } from 'lucide-react';
 import { toast, Toaster } from "react-hot-toast";
 
 // Importar la imagen del logo
 import logoImage from '../../assets/logos/logo.png';
+
+/**
+ * Logotipo "G" de Google, en SVG para que se vea igual sin conexión y sin
+ * cargar recursos externos en la pantalla de login.
+ */
+const GoogleLogo = ({ className = 'h-8 w-8' }) => (
+  <svg viewBox="0 0 48 48" className={className} aria-label="Google" role="img">
+    <path fill="#EA4335" d="M24 9.5c3.54 0 6.71 1.22 9.21 3.6l6.85-6.85C35.9 2.38 30.47 0 24 0 14.62 0 6.51 5.38 2.56 13.22l7.98 6.19C12.43 13.72 17.74 9.5 24 9.5z" />
+    <path fill="#4285F4" d="M46.98 24.55c0-1.57-.15-3.09-.38-4.55H24v9.02h12.94c-.58 2.96-2.26 5.48-4.78 7.18l7.73 6c4.51-4.18 7.09-10.36 7.09-17.65z" />
+    <path fill="#FBBC05" d="M10.53 28.59c-.48-1.45-.76-2.99-.76-4.59s.27-3.14.76-4.59l-7.98-6.19C.92 16.46 0 20.12 0 24c0 3.88.92 7.54 2.56 10.78l7.97-6.19z" />
+    <path fill="#34A853" d="M24 48c6.48 0 11.93-2.13 15.89-5.81l-7.73-6c-2.15 1.45-4.92 2.3-8.16 2.3-6.26 0-11.57-4.22-13.47-9.91l-7.98 6.19C6.51 42.62 14.62 48 24 48z" />
+  </svg>
+);
 
 // Componente de fondo dinámico
 const DynamicBackground = () => {
@@ -228,6 +242,8 @@ const Login = () => {
   const [paso2fa, setPaso2fa] = useState(null);
   const [codigo2fa, setCodigo2fa] = useState('');
   const [error2fa, setError2fa] = useState('');
+  // Último código enviado automáticamente, para no repetir la petición.
+  const ultimoCodigoEnviado = useRef(null);
 
   // Si la sesión sigue vigente, no tiene sentido mostrar el formulario.
   useEffect(() => {
@@ -288,9 +304,10 @@ const Login = () => {
       // La cuenta tiene doble factor: no hay sesión todavía, se pide el código.
       if (sesion?.requiereDobleFactor) {
         setPaso2fa({ tokenTemporal: sesion.tokenTemporal, usuario: sesion.usuario });
+        ultimoCodigoEnviado.current = null;
         setCodigo2fa('');
         setError2fa('');
-        toast('Escribe el código de 6 dígitos de tu app autenticadora.', { duration: 5000 });
+        toast('Escribe el código de 6 dígitos de Google Authenticator.', { duration: 5000 });
         return;
       }
 
@@ -329,13 +346,14 @@ const Login = () => {
   };
 
   /** Segundo paso: valida el código de Google Authenticator y abre la sesión. */
-  const handleVerificarDobleFactor = async (e) => {
-    e.preventDefault();
-    const codigo = codigo2fa.replace(/\s/g, '');
+  const verificarCodigo = async (codigoEscrito) => {
+    const codigo = String(codigoEscrito || '').replace(/\s/g, '');
     if (!/^\d{6}$/.test(codigo)) {
       setError2fa('El código debe tener 6 dígitos.');
       return;
     }
+    if (isLoading || !paso2fa) return;
+    ultimoCodigoEnviado.current = codigo;
 
     setIsLoading(true);
     try {
@@ -354,10 +372,26 @@ const Login = () => {
         error instanceof ApiError ? error.message : 'El código no es válido.';
       setError2fa(mensaje);
       setCodigo2fa('');
+      ultimoCodigoEnviado.current = null;
     } finally {
       setIsLoading(false);
     }
   };
+
+  const handleVerificarDobleFactor = (e) => {
+    e.preventDefault();
+    verificarCodigo(codigo2fa);
+  };
+
+  // Al escribir el sexto dígito se envía solo, como en el paso de Google: el
+  // usuario no tiene que buscar el botón "Verificar".
+  useEffect(() => {
+    const codigo = codigo2fa.replace(/\s/g, '');
+    if (!paso2fa || codigo.length !== 6 || isLoading) return;
+    if (ultimoCodigoEnviado.current === codigo) return;
+    verificarCodigo(codigo);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [codigo2fa, paso2fa, isLoading]);
 
   const handleInputChange = (field) => (e) => {
     setFormData(prev => ({ ...prev, [field]: e.target.value }));
@@ -432,33 +466,47 @@ const Login = () => {
         >
           <div className="text-center">
             <h2 className="text-3xl font-bold tracking-tight text-gray-900 mb-2">
-              Ingresa a tu cuenta
+              {paso2fa ? 'Verificación en dos pasos' : 'Ingresa a tu cuenta'}
             </h2>
             <p className="text-gray-600">
-              Accede a tu dashboard financiero
+              {paso2fa
+                ? 'Tu cuenta está protegida con autenticación de Google'
+                : 'Accede a tu dashboard financiero'}
             </p>
           </div>
 
           {paso2fa ? (
             /* Segundo paso del login: código de Google Authenticator */
             <form onSubmit={handleVerificarDobleFactor} className="space-y-6" data-testid="formulario-2fa">
-              <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 text-sm text-blue-900">
-                <div className="mb-1 flex items-center gap-2 font-semibold">
-                  <ShieldCheck className="h-5 w-5" />
-                  Verificación en dos pasos
+              <div className="flex flex-col items-center text-center">
+                <div className="mb-3 flex items-center gap-3">
+                  <GoogleLogo className="h-8 w-8" />
+                  <div className="text-left">
+                    <p className="text-base font-semibold text-gray-900">Autenticación de Google</p>
+                    <p className="text-xs text-gray-500">Google Authenticator</p>
+                  </div>
                 </div>
-                <p>
-                  Abre Google Authenticator (o Microsoft Authenticator) y escribe el código
-                  de 6 dígitos de la cuenta <strong>{paso2fa.usuario}</strong>.
+                <p className="text-sm text-gray-600">
+                  Ingresa el código de 6 dígitos que aparece en la app para la cuenta{' '}
+                  <strong className="text-gray-900">{paso2fa.usuario}</strong>.
+                </p>
+              </div>
+
+              <div className="rounded-xl border border-gray-200 bg-gray-50 p-3 text-xs text-gray-600">
+                <p className="flex items-start gap-2">
+                  <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-blue-600" />
+                  El código cambia cada 30 segundos. Si no lo tienes instalado, descarga
+                  Google Authenticator y vincula tu cuenta desde "Doble factor (2FA)" en el menú
+                  del usuario.
                 </p>
               </div>
 
               <div className="space-y-2">
                 <Label htmlFor="codigo2fa" className="text-gray-700 font-medium">
-                  Código de verificación
+                  Código de Google Authenticator
                 </Label>
                 <div className="relative">
-                  <ShieldCheck className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
+                  <KeyRound className="absolute left-3 top-1/2 -translate-y-1/2 h-5 w-5 text-gray-400" />
                   <Input
                     id="codigo2fa"
                     name="codigo2fa"
@@ -468,11 +516,12 @@ const Login = () => {
                     maxLength={7}
                     value={codigo2fa}
                     onChange={(e) => {
-                      setCodigo2fa(e.target.value.replace(/[^\d\s]/g, ''));
+                      const limpio = e.target.value.replace(/[^\d\s]/g, '').slice(0, 6);
+                      setCodigo2fa(limpio);
                       if (error2fa) setError2fa('');
                     }}
                     className={cn(
-                      "pl-10 h-12 border-2 tracking-[0.4em] text-lg font-semibold transition-colors",
+                      "pl-10 h-14 border-2 text-center text-2xl tracking-[0.5em] font-semibold transition-colors",
                       error2fa
                         ? "border-red-500 focus:border-red-500"
                         : "border-gray-300 focus:border-blue-500"
@@ -495,7 +544,7 @@ const Login = () => {
                 {isLoading ? (
                   <div className="flex items-center gap-2">
                     <div className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-                    Verificando...
+                    Verificando con Google...
                   </div>
                 ) : (
                   <div className="flex items-center gap-2">
@@ -504,6 +553,25 @@ const Login = () => {
                   </div>
                 )}
               </Button>
+
+              <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs">
+                <a
+                  href="https://play.google.com/store/apps/details?id=com.google.android.apps.authenticator2"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-blue-600 hover:underline"
+                >
+                  Descargar para Android
+                </a>
+                <a
+                  href="https://apps.apple.com/app/google-authenticator/id388497605"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-blue-600 hover:underline"
+                >
+                  Descargar para iPhone
+                </a>
+              </div>
 
               <Button
                 type="button"
