@@ -506,7 +506,9 @@ const TabsTrigger = ({ children, value, etiqueta = "", className = "" }) => {
       data-state={esActiva ? "active" : "inactive"}
       title={esActiva ? `Sección actual: ${etiqueta}` : `Ir a la sección: ${etiqueta}`}
       className={`group/tab relative inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
-        activo === value ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
+        activo === value
+          ? "bg-blue-600 text-white shadow-md border border-blue-700"
+          : "text-gray-600 hover:bg-blue-50 hover:text-blue-700"
       } ${className}`}
       onClick={() => onChange(value)}
     >
@@ -523,12 +525,21 @@ const TabsTrigger = ({ children, value, etiqueta = "", className = "" }) => {
   );
 };
 
-const TabsContent = ({ children, value, className = "" }) => {
+const TabsContent = ({ children, value, etiqueta = "", className = "" }) => {
   const { value: activo } = React.useContext(TabsContext);
   if (activo !== value) return null;
   return (
-    <div className={`mt-2 ring-offset-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${className}`}>
-      {children}
+    <div className="mt-2 ring-offset-white focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2">
+      {/* Sombreado: la sección donde estás queda resaltada con fondo azul suave */}
+      <div className={`rounded-xl border border-blue-200 bg-blue-50/70 p-4 ${className}`}>
+        <div className="flex items-center gap-2 mb-3">
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-600" />
+          <span className="text-xs font-semibold uppercase tracking-wide text-blue-700">
+            Estás en: {etiqueta}
+          </span>
+        </div>
+        {children}
+      </div>
     </div>
   );
 };
@@ -1812,7 +1823,7 @@ const PanelControl = () => {
 
           {/* Tabs Navigation */}
           <Tabs value={activeTab} onValueChange={cambiarTab} className="space-y-6">
-            <TabsList className="grid w-full grid-cols-4 bg-white border shadow-sm">
+            <TabsList className="grid w-full grid-cols-4 bg-gray-100 border shadow-sm gap-1">
               <TabsTrigger value="overview" etiqueta="Resumen" className="flex items-center gap-2">
                 <Activity className="h-4 w-4" />
                 Resumen
@@ -1832,7 +1843,7 @@ const PanelControl = () => {
             </TabsList>
 
             {/* Overview Tab */}
-            <TabsContent value="overview" className="space-y-6">
+            <TabsContent value="overview" etiqueta="Resumen" className="space-y-6">
               {(resumenQuery.isLoading || actividadQuery.isLoading) && (
                 <div className="flex items-center gap-2 text-sm text-gray-600">
                   <Loader2 className="h-4 w-4 animate-spin" />
@@ -2006,7 +2017,7 @@ const PanelControl = () => {
             </TabsContent>
 
             {/* Users Tab */}
-            <TabsContent value="users" className="space-y-6">
+            <TabsContent value="users" etiqueta="Usuarios" className="space-y-6">
               <Card className="border-0 shadow-sm bg-white">
                 <CardHeader>
                   <div className="flex items-center justify-between">
@@ -2182,7 +2193,7 @@ const PanelControl = () => {
             </TabsContent>
 
             {/* Roles Tab */}
-            <TabsContent value="roles" className="space-y-6">
+            <TabsContent value="roles" etiqueta="Roles y Niveles" className="space-y-6">
               <Card className="border-0 shadow-sm bg-white">
                 <CardHeader>
                   <div className="flex items-center justify-between">
@@ -2377,7 +2388,7 @@ const PanelControl = () => {
             </TabsContent>
 
             {/* System Tab */}
-            <TabsContent value="system" className="space-y-6">
+            <TabsContent value="system" etiqueta="Configuraciones" className="space-y-6">
               <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
                 <Card className="border-0 shadow-sm bg-white">
                   <CardHeader>
