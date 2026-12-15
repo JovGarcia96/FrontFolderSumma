@@ -496,19 +496,29 @@ const TabsList = ({ children, className = "" }) => (
   </div>
 );
 
-const TabsTrigger = ({ children, value, className = "" }) => {
+const TabsTrigger = ({ children, value, etiqueta = "", className = "" }) => {
   const { value: activo, onChange } = React.useContext(TabsContext);
+  const esActiva = activo === value;
   return (
     <button
       role="tab"
-      aria-selected={activo === value}
-      data-state={activo === value ? "active" : "inactive"}
-      className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
+      aria-selected={esActiva}
+      data-state={esActiva ? "active" : "inactive"}
+      title={esActiva ? `Sección actual: ${etiqueta}` : `Ir a la sección: ${etiqueta}`}
+      className={`group/tab relative inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
         activo === value ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
       } ${className}`}
       onClick={() => onChange(value)}
     >
       {children}
+      {/* Hover: indica si es la sección actual o a cuál lleva */}
+      <span
+        className={`absolute -bottom-1 left-1/2 -translate-x-1/2 translate-y-full px-2 py-1 rounded text-[11px] font-medium whitespace-nowrap shadow-lg z-30 opacity-0 invisible transition-all duration-150 group-hover/tab:opacity-100 group-hover/tab:visible pointer-events-none ${
+          esActiva ? "bg-blue-700 text-white" : "bg-gray-900 text-white"
+        }`}
+      >
+        {esActiva ? `Sección actual: ${etiqueta}` : `Ir a: ${etiqueta}`}
+      </span>
     </button>
   );
 };
@@ -666,8 +676,9 @@ const PanelControl = () => {
 
   // Si cambia la URL con la vista ya abierta (clic en el menú), cambia la pestaña.
   useEffect(() => {
+    // Sin ?section= (clic en "Panel de Control") siempre abre Resumen.
     const seccion = new URLSearchParams(location.search).get('section');
-    if (seccion && SECCION_A_TAB[seccion]) setActiveTab(SECCION_A_TAB[seccion]);
+    setActiveTab(SECCION_A_TAB[seccion] || 'overview');
   }, [location.search]);
 
   // Al cambiar de pestaña se refleja en la URL (sin recargar) para que el menú marque la sección.
@@ -1802,19 +1813,19 @@ const PanelControl = () => {
           {/* Tabs Navigation */}
           <Tabs value={activeTab} onValueChange={cambiarTab} className="space-y-6">
             <TabsList className="grid w-full grid-cols-4 bg-white border shadow-sm">
-              <TabsTrigger value="overview" className="flex items-center gap-2">
+              <TabsTrigger value="overview" etiqueta="Resumen" className="flex items-center gap-2">
                 <Activity className="h-4 w-4" />
                 Resumen
               </TabsTrigger>
-              <TabsTrigger value="users" className="flex items-center gap-2">
+              <TabsTrigger value="users" etiqueta="Usuarios" className="flex items-center gap-2">
                 <Users className="h-4 w-4" />
                 Usuarios
               </TabsTrigger>
-              <TabsTrigger value="roles" className="flex items-center gap-2">
+              <TabsTrigger value="roles" etiqueta="Roles y Niveles" className="flex items-center gap-2">
                 <Crown className="h-4 w-4" />
                 Roles y Niveles
               </TabsTrigger>
-              <TabsTrigger value="system" className="flex items-center gap-2">
+              <TabsTrigger value="system" etiqueta="Configuraciones" className="flex items-center gap-2">
                 <Settings className="h-4 w-4" />
                 Configuraciones
               </TabsTrigger>

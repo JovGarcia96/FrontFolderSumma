@@ -47,6 +47,11 @@ const Sidebar = () => {
     return location.pathname === path;
   };
 
+  // Secciones del Panel de Control (?section=) para el hover del menú.
+
+  const SECCIONES_PANEL = { resumen: 'Resumen', usuarios: 'Usuarios', roles: 'Roles y Niveles', configuraciones: 'Configuraciones' };
+
+
   const menuItems = [
     {
       icon: Home,
@@ -134,9 +139,16 @@ const Sidebar = () => {
     {
       icon: BarChart3,
       label: 'Panel de Control',
-      path: '/paneldecontrol',
+      path: '/paneldecontrol?section=resumen',
       permiso: 'panel-control',
-      active: isActiveRoute('/paneldecontrol'),
+      active:
+        isActiveRoute('/paneldecontrol') &&
+        new URLSearchParams(location.search).get('section') !== 'configuraciones',
+      // Indica en el hover en qué sección del Panel de Control estás.
+      tooltip:
+        isActiveRoute('/paneldecontrol')
+          ? `Sección actual: ${SECCIONES_PANEL[new URLSearchParams(location.search).get('section')] || 'Resumen'}`
+          : null,
     },
     {
       icon: Settings,
@@ -146,6 +158,10 @@ const Sidebar = () => {
       active:
         isActiveRoute('/paneldecontrol') &&
         new URLSearchParams(location.search).get('section') === 'configuraciones',
+      tooltip: isActiveRoute('/paneldecontrol') &&
+        new URLSearchParams(location.search).get('section') === 'configuraciones'
+          ? 'Sección actual: Configuraciones'
+          : null,
     },
     {
       icon: Bell,
@@ -198,7 +214,12 @@ const Sidebar = () => {
       </button>
       {isCollapsed && (
         <div className="absolute left-full top-0 ml-2 px-2 py-1 bg-blue-600 text-white text-xs rounded opacity-0 group-hover:opacity-100 transition-opacity pointer-events-none whitespace-nowrap z-50">
-          {item.label}
+          {item.tooltip || item.label}
+        </div>
+      )}
+      {!isCollapsed && item.tooltip && (
+        <div className="absolute left-full top-0 ml-2 px-2.5 py-1.5 bg-gray-900 text-white text-xs rounded-md shadow-lg opacity-0 invisible group-hover:opacity-100 group-hover:visible transition-all duration-150 pointer-events-none whitespace-nowrap z-50">
+          {item.tooltip}
         </div>
       )}
     </div>
