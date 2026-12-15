@@ -67,6 +67,23 @@ export const authService = {
     return data;
   },
 
+  /**
+   * Reinicia el doble factor de una cuenta cuya app ya no sirve (teléfono nuevo,
+   * app desinstalada o secreto distinto). El backend exige usuario y contraseña
+   * y deja la cuenta pidiendo activar un QR nuevo en el siguiente inicio de sesión.
+   */
+  async reiniciarDobleFactor(usuario, contrasena) {
+    try {
+      const { data } = await apiSinSesion.post(endpoints.auth.reiniciarDosFactor, {
+        usuario: usuario.trim(),
+        contrasena,
+      });
+      return data;
+    } catch (error) {
+      throw toApiError(error, 'No se pudo reiniciar la autenticación.');
+    }
+  },
+
   /** Quita el doble factor; el backend exige la contraseña actual. */
   async desactivarDobleFactor(contrasena) {
     const { data } = await api.post(endpoints.auth.desactivarDosFactor, { contrasena });

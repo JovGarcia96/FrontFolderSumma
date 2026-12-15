@@ -29,6 +29,7 @@ export const endpoints = {
     iniciarDosFactor: `${API}/Auth/2fa/iniciar`,
     activarDosFactor: `${API}/Auth/2fa/activar`,
     desactivarDosFactor: `${API}/Auth/2fa/desactivar`,
+    reiniciarDosFactor: `${API}/Auth/2fa/reiniciar`,
     refresh: `${API}/Auth/refresh`,
     logout: `${API}/Auth/logout`,
     me: `${API}/Auth/me`,

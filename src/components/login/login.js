@@ -7,6 +7,7 @@ import { Label } from '../ui/label';
 import { cn } from '../../lib/utils';
 import { useSession } from '../../context/SessionContext';
 import { ApiError } from '../../apis/errors';
+import { authService } from '../../apis/services/auth';
 import {
   Eye,
   EyeOff,
@@ -237,6 +238,7 @@ const Login = () => {
   const [paso2fa, setPaso2fa] = useState(null);
   const [codigo2fa, setCodigo2fa] = useState('');
   const [error2fa, setError2fa] = useState('');
+  const [reiniciando2fa, setReiniciando2fa] = useState(false);
   // Último código enviado automáticamente, para no repetir la petición.
   const ultimoCodigoEnviado = useRef(null);
 
@@ -383,6 +385,37 @@ const Login = () => {
       ultimoCodigoEnviado.current = null;
     } finally {
       setIsLoading(false);
+    }
+  };
+
+  // El usuario perdió su app (teléfono nuevo, app borrada o código que no pasa):
+  // se pide confirmación, se llama al backend con usuario y contraseña y se vuelve
+  // al primer paso; el siguiente inicio de sesión escanea un QR nuevo.
+  const handleReiniciar2fa = async () => {
+    const usuario = paso2fa?.usuario || formData.username;
+    const contrasena = formData.password;
+    if (!usuario || !contrasena) {
+      toast.error('Escribe tu contraseña en el paso anterior para reiniciar la autenticación.');
+      return;
+    }
+    const confirmado = window.confirm(
+      '¿Reiniciar tu autenticación de Google? Tendrás que escanear un QR nuevo al volver a entrar.'
+    );
+    if (!confirmado) return;
+    setReiniciando2fa(true);
+    try {
+      const r = await authService.reiniciarDobleFactor(usuario, contrasena);
+      toast.success(r?.mensaje || 'Autenticación reiniciada. Vuelve a iniciar sesión.');
+      setPaso2fa(null);
+      setCodigo2fa('');
+      setError2fa('');
+      setFormData((prev) => ({ ...prev, password: '' }));
+    } catch (error) {
+      const mensaje = error?.message || 'No se pudo reiniciar la autenticación.';
+      setError2fa(mensaje);
+      toast.error(mensaje);
+    } finally {
+      setReiniciando2fa(false);
     }
   };
 
@@ -580,6 +613,16 @@ const Login = () => {
                   Descargar para iPhone
                 </a>
               </div>
+
+              <button
+                type="button"
+                data-testid="reiniciar-2fa"
+                disabled={reiniciando2fa || isLoading}
+                onClick={handleReiniciar2fa}
+                className="mx-auto block text-xs text-blue-600 hover:underline disabled:opacity-50"
+              >
+                {reiniciando2fa ? 'Reiniciando…' : '¿Perdiste tu app? Reiniciar autenticación'}
+              </button>
 
               <Button
                 type="button"
