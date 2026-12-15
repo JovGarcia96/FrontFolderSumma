@@ -90,6 +90,81 @@ const canalDe = (notificacion) => {
   return canal === 'app' ? 'in_app' : canal;
 };
 
+// Componentes UI de la pantalla: se definen a nivel de módulo (no dentro del
+// componente) para que React no los remonte en cada tecla y los inputs no
+// pierdan el foco al escribir.
+const Card = ({ children, className = "" }) => (
+  <div className={`bg-white rounded-lg border shadow-sm ${className}`}>
+    {children}
+  </div>
+);
+
+const CardHeader = ({ children }) => (
+  <div className="p-6 pb-4">
+    {children}
+  </div>
+);
+
+const CardContent = ({ children, className = "" }) => (
+  <div className={`p-6 pt-0 ${className}`}>
+    {children}
+  </div>
+);
+
+const CardTitle = ({ children, className = "" }) => (
+  <h3 className={`text-lg font-semibold leading-none tracking-tight ${className}`}>
+    {children}
+  </h3>
+);
+
+const Button = ({ children, className = "", variant = "default", size = "default", onClick, disabled = false, type = "button", ...props }) => {
+  const baseClasses = "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none ring-offset-background";
+  
+  const variants = {
+    default: "bg-blue-600 text-white hover:bg-blue-700",
+    ghost: "hover:bg-gray-100 hover:text-gray-900",
+    outline: "border border-gray-300 bg-white hover:bg-gray-50",
+  };
+
+  const sizes = {
+    default: "h-10 py-2 px-4",
+    icon: "h-10 w-10",
+  };
+
+  return (
+    <button
+      type={type}
+      className={`${baseClasses} ${variants[variant]} ${sizes[size]} ${className}`}
+      onClick={onClick}
+      disabled={disabled}
+      {...props}
+    >
+      {children}
+    </button>
+  );
+};
+
+const Input = ({ className = "", value, onChange, ...props }) => (
+  <input
+    className={`flex h-10 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
+    value={value}
+    onChange={onChange}
+    {...props}
+  />
+);
+
+const Textarea = ({ className = "", value, onChange, rows = 4, ...props }) => (
+  <textarea
+    className={`flex w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm placeholder:text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 ${className}`}
+    rows={rows}
+    value={value}
+    onChange={onChange}
+    {...props}
+  />
+);
+
+const CORREO_VALIDO = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
 const Notificaciones = () => {
   const navigate = useNavigate();
   const { esAdministrador } = useSession();
@@ -104,8 +179,6 @@ const Notificaciones = () => {
   const [emailBody, setEmailBody] = useState('');
   const [whatsappTo, setWhatsappTo] = useState('');
   const [whatsappMessage, setWhatsappMessage] = useState('');
-  const [pushTitle, setPushTitle] = useState('');
-  const [pushBody, setPushBody] = useState('');
 
   const handleNavigation = (path) => {
     navigate(path);
@@ -136,24 +209,30 @@ const Notificaciones = () => {
 
   const enviarEmail = useApiMutation(
     async ({ destinatarioEmail, titulo, mensaje }) => {
-      // El backend entrega correos solo a usuarios internos: se resuelve el
-      // destinatario en el directorio antes de crear la notificación.
-      const directorio = await usuariosService.directorio({ busqueda: destinatarioEmail, limite: 50 });
-      const lista = Array.isArray(directorio) ? directorio : directorio?.items || [];
-      const usuario = lista.find(
-        (item) => String(item.correoElectronico || '').toLowerCase() === destinatarioEmail.toLowerCase()
-      );
+      const correo = String(destinatarioEmail || '').trim().toLowerCase();
 
-      if (!usuario) {
-        throw new Error('El correo no pertenece a un usuario activo: la API solo entrega notificaciones a usuarios internos.');
+      if (!CORREO_VALIDO.test(correo)) {
+        throw new Error('Captura un correo electrónico válido (ejemplo: jcastro@moneki.com.mx).');
+      }
+
+      // Si el correo pertenece a un usuario interno, además del correo real se
+      // le avisa en su bandeja; si no, la API lo envía por SMTP a esa dirección.
+      let usuarioInterno = null;
+      try {
+        const directorio = await usuariosService.directorio({ busqueda: correo, limite: 50 });
+        const lista = Array.isArray(directorio) ? directorio : directorio?.items || [];
+        usuarioInterno =
+          lista.find((item) => String(item.correoElectronico || '').trim().toLowerCase() === correo) || null;
+      } catch (error) {
+        usuarioInterno = null;
       }
 
       return notificacionesService.enviar({
         tipo: 'email',
         canal: 'email',
-        destinatarioTipo: 'especifico',
-        destinatarioUsuarioId: usuario.idUsuario,
-        destinatarioEmail,
+        destinatarioTipo: usuarioInterno ? 'especifico' : 'externo',
+        ...(usuarioInterno ? { destinatarioUsuarioId: usuarioInterno.idUsuario } : {}),
+        destinatarioEmail: correo,
         titulo,
         mensaje,
       });
@@ -173,23 +252,6 @@ const Notificaciones = () => {
         mensaje,
       }),
     { invalidate: INVALIDAR_NOTIFICACIONES }
-  );
-
-  const enviarWebPush = useApiMutation(
-    ({ titulo, mensaje }) =>
-      notificacionesService.enviar({
-        tipo: 'webpush',
-        canal: 'webpush',
-        destinatarioTipo: 'suscritos_push',
-        titulo,
-        mensaje,
-      }),
-    { invalidate: INVALIDAR_NOTIFICACIONES }
-  );
-
-  const registrarSuscripcion = useApiMutation(
-    (payload) => notificacionesService.registrarSuscripcion(payload),
-    { invalidate: [CLAVE_NOTIFICACIONES] }
   );
 
   // ── Handlers ──────────────────────────────────────────────────────────────
@@ -241,121 +303,6 @@ const Notificaciones = () => {
       }
     );
   };
-
-  const handleWebPushNotification = (e) => {
-    e.preventDefault();
-    enviarWebPush.mutate(
-      { titulo: pushTitle.trim(), mensaje: pushBody.trim() },
-      {
-        onSuccess: (resultado) => {
-          setPushTitle('');
-          setPushBody('');
-          toast.success(resultado?.mensaje || 'Notificación web push enviada');
-        },
-        onError: (error) => toast.error(error.message || 'Error al enviar la notificación web push'),
-      }
-    );
-  };
-
-  // Función para manejar la suscripción PWA
-  const handleSubscribePWA = async () => {
-    if ("serviceWorker" in navigator && "PushManager" in window) {
-      try {
-        const registration = await navigator.serviceWorker.register("/sw.js");
-        const permission = await Notification.requestPermission();
-
-        if (permission === "granted") {
-          const pushSubscription = await registration.pushManager.subscribe({
-            userVisibleOnly: true,
-            applicationServerKey: process.env.REACT_APP_VAPID_PUBLIC_KEY,
-          });
-
-          const suscripcion = pushSubscription.toJSON();
-
-          // La suscripción se registra en el backend para el canal webpush.
-          registrarSuscripcion.mutate(
-            {
-              endpoint: suscripcion.endpoint,
-              p256dhKey: suscripcion.keys?.p256dh || null,
-              authKey: suscripcion.keys?.auth || null,
-              navegador: navigator.userAgent.slice(0, 100),
-            },
-            {
-              onSuccess: () => toast.success('Suscripción a notificaciones PWA registrada'),
-              onError: (error) => toast.error(error.message || 'No se pudo registrar la suscripción PWA'),
-            }
-          );
-        } else {
-          toast.error("No se concedió permiso para notificaciones.");
-        }
-      } catch (error) {
-        toast.error(error.message || 'Fallo al suscribirse a notificaciones PWA.');
-      }
-    } else {
-      toast.error("Las notificaciones PWA no son compatibles con este navegador.");
-    }
-  };
-
-  // Componentes UI simplificados
-  const Card = ({ children, className = "" }) => (
-    <div className={`bg-white rounded-lg border shadow-sm ${className}`}>
-      {children}
-    </div>
-  );
-
-  const CardHeader = ({ children }) => (
-    <div className="p-6 pb-4">
-      {children}
-    </div>
-  );
-
-  const CardContent = ({ children, className = "" }) => (
-    <div className={`p-6 pt-0 ${className}`}>
-      {children}
-    </div>
-  );
-
-  const CardTitle = ({ children, className = "" }) => (
-    <h3 className={`text-lg font-semibold leading-none tracking-tight ${className}`}>
-      {children}
-    </h3>
-  );
-
-  const Button = ({ children, className = "", variant = "default", size = "default", onClick, disabled = false, type = "button", ...props }) => {
-    const baseClasses = "inline-flex items-center justify-center rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 disabled:opacity-50 disabled:pointer-events-none ring-offset-background";
-    
-    const variants = {
-      default: "bg-blue-600 text-white hover:bg-blue-700",
-      ghost: "hover:bg-gray-100 hover:text-gray-900",
-      outline: "border border-gray-300 bg-white hover:bg-gray-50",
-    };
-
-    const sizes = {
-      default: "h-10 py-2 px-4",
-      icon: "h-10 w-10",
-    };
-
-    return (
-      <button
-        type={type}
-        className={`${baseClasses} ${variants[variant]} ${sizes[size]} ${className}`}
-        onClick={onClick}
-        disabled={disabled}
-        {...props}
-      >
-        {children}
-      </button>
-    );
-  };
-
-  const Input = ({ className = "", value, onChange, ...props }) => (
-    <input
-      className={`flex h-10 w-full rounded-md border border-gray-300 bg-white px-3 py-2 text-sm ring-offset-white file:border-0 file:bg-transparent file:text-sm file:font-medium placeholder:text-gray-500 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:cursor-not-allowed disabled:opacity-50 ${className}`}
-      value={value}
-      onChange={onChange}
-      {...props}
-    />
-  );
 
   return (
     <div className="flex h-screen bg-gray-50">
@@ -491,7 +438,7 @@ const Notificaciones = () => {
                     <form onSubmit={handleEmailNotification}>
                       <Input 
                         type="email" 
-                        placeholder="Para (email)" 
+                        placeholder="Para (correo: jcastro@moneki.com.mx)" 
                         className="mb-2" 
                         required 
                         value={emailTo}
@@ -505,14 +452,16 @@ const Notificaciones = () => {
                         value={emailSubject}
                         onChange={(e) => setEmailSubject(e.target.value)}
                       />
-                      <Input 
-                        type="text" 
+                      <Textarea 
                         placeholder="Cuerpo del mensaje" 
                         className="mb-4" 
                         required 
                         value={emailBody}
                         onChange={(e) => setEmailBody(e.target.value)}
                       />
+                      <p className="text-xs text-gray-500 mb-2">
+                        Puede enviarse a cualquier correo; se entrega por SMTP.
+                      </p>
                       <Button 
                         type="submit" 
                         className="w-full" 
@@ -574,62 +523,6 @@ const Notificaciones = () => {
                           <>
                             <MessageCircle className="h-4 w-4 mr-2" />
                             Enviar WhatsApp
-                          </>
-                        )}
-                      </Button>
-                    </form>
-                  </CardContent>
-                </Card>
-
-                {/* Notificación Web Push (PWA) */}
-                <Card className="lg:col-span-3">
-                  <CardHeader>
-                    <CardTitle className="flex items-center gap-2">
-                      <Bell className="h-5 w-5" />
-                      Notificación Web Push (PWA)
-                    </CardTitle>
-                  </CardHeader>
-                  <CardContent>
-                    <div className="mb-4">
-                      <Button onClick={handleSubscribePWA} className="w-full mb-2" disabled={registrarSuscripcion.isPending}>
-                        <Bell className="h-4 w-4 mr-2" />
-                        {registrarSuscripcion.isPending ? 'Registrando suscripción...' : 'Suscribirse a Notificaciones PWA'}
-                      </Button>
-                      <p className="text-sm text-gray-600">
-                        Permite que tu navegador reciba notificaciones push.
-                      </p>
-                    </div>
-                    <form onSubmit={handleWebPushNotification}>
-                      <Input
-                        type="text"
-                        placeholder="Título de la notificación"
-                        className="mb-2"
-                        required
-                        value={pushTitle}
-                        onChange={(e) => setPushTitle(e.target.value)}
-                      />
-                      <Input
-                        type="text"
-                        placeholder="Cuerpo de la notificación"
-                        className="mb-4"
-                        required
-                        value={pushBody}
-                        onChange={(e) => setPushBody(e.target.value)}
-                      />
-                      <Button 
-                        type="submit" 
-                        className="w-full" 
-                        disabled={enviarWebPush.isPending}
-                      >
-                        {enviarWebPush.isPending ? (
-                          <>
-                            <Loader2 className="h-4 w-4 mr-2 animate-spin" />
-                            Enviando...
-                          </>
-                        ) : (
-                          <>
-                            <Send className="h-4 w-4 mr-2" />
-                            Enviar Web Push
                           </>
                         )}
                       </Button>
