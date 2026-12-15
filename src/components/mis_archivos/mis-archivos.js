@@ -467,10 +467,12 @@ const MisArchivos = () => {
   // REF PARA EL INPUT
   const folderNameInputRef = useRef(null);
 
-  // Solo el administrador ve la pestaña de compartidos: cada usuario ve únicamente sus
-  // archivos propios; lo que le comparten desde Trámites aparece en su banca.
+  // Todo usuario con el permiso 'compartidos' ve la pestaña "Compartidos": ahí están
+  // los archivos y carpetas que otros le compartieron (por ejemplo las carpetas que
+  // Heidi comparte con Fabiola y Omar). Sus propios archivos siguen en "Mis Archivos".
+  const puedeVerCompartidos = esAdministrador || hasPermiso('compartidos');
   const [activeTab, setActiveTab] = useState(
-    tabParam === 'compartidos' && !esAdministrador ? 'mis-archivos' : tabParam || 'mis-archivos'
+    tabParam === 'compartidos' && !puedeVerCompartidos ? 'mis-archivos' : tabParam || 'mis-archivos'
   );
   const [viewMode, setViewMode] = useState('grid');
   const [searchQuery, setSearchQuery] = useState('');
@@ -812,6 +814,23 @@ const MisArchivos = () => {
     [recibidasDto]
   );
 
+  /** id de carpeta/archivo compartido → nombre de quien lo compartió (etiqueta "Compartida por"). */
+  const compartidasPor = useMemo(() => {
+    const mapa = new Map();
+    recibidas.forEach((c) => {
+      if (c.recursoId != null && c.nombreUsuarioOrigen) mapa.set(String(c.recursoId), c.nombreUsuarioOrigen);
+    });
+    return mapa;
+  }, [recibidas]);
+
+  const etiquetaCompartida = useCallback(
+    (item) => {
+      if (!item || item.esPropietario) return '';
+      return compartidasPor.get(String(item.id)) || (item.nombrePropietario && item.nombrePropietario !== 'Yo' ? item.nombrePropietario : '');
+    },
+    [compartidasPor]
+  );
+
   const usuariosDirectorio = useMemo(
     () =>
       (Array.isArray(directorioDto) ? directorioDto : []).map((dto) => {
@@ -936,10 +955,14 @@ const MisArchivos = () => {
 
   // ── Efectos de navegación ─────────────────────────────────────────────────
   useEffect(() => {
-    if (tabParam && tabParam !== activeTab) {
-      setActiveTab(tabParam);
+    const VALIDAS = ['mis-archivos', 'compartidos', 'recientes'];
+    if (!tabParam || !VALIDAS.includes(tabParam)) return;
+    if (tabParam === 'compartidos' && !puedeVerCompartidos) {
+      if (activeTab !== 'mis-archivos') setActiveTab('mis-archivos');
+      return;
     }
-  }, [tabParam, activeTab]);
+    if (tabParam !== activeTab) setActiveTab(tabParam);
+  }, [tabParam, activeTab, puedeVerCompartidos]);
 
   useEffect(() => {
     if (currentFolderId && !cargandoArbol && !mapaCarpetas.has(currentFolderId)) {
@@ -1131,10 +1154,19 @@ const MisArchivos = () => {
   // Función para manejar click en archivo/carpeta
   const handleFileClick = (file) => {
     if (file.type === 'folder') {
+      // Si se abre una carpeta compartida desde la pestaña Compartidos, se navega a ella en Mis Archivos.
+      if (activeTab === 'compartidos' && activeTab !== 'mis-archivos') cambiarTab('mis-archivos');
       abrirCarpeta(file);
     } else {
       abrirPreview(file);
     }
+  };
+
+  /** Abre una carpeta recibida en la pestaña Mis Archivos (desde "Compartidos conmigo"). */
+  const abrirCompartido = (item) => {
+    if (!item || item.recursoId == null) return;
+    if (activeTab !== 'mis-archivos') cambiarTab('mis-archivos');
+    abrirCarpeta({ id: item.recursoId, type: 'folder' });
   };
 
   const handleGoBackFolder = () => {
@@ -1881,6 +1913,11 @@ const MisArchivos = () => {
               <DropdownMenu file={file} />
             </div>
             <h3 className="font-semibold text-sm mb-1 truncate">{file.name}</h3>
+            {etiquetaCompartida(file) && (
+              <p className="text-[11px] text-amber-700 mb-1 truncate" data-testid="compartida-por">
+                Compartida por {etiquetaCompartida(file)}
+              </p>
+            )}
             <div className="flex items-center justify-between text-xs text-gray-600">
               <span>{file.size || '—'}</span>
               <span>{file.modified}</span>
@@ -1926,7 +1963,9 @@ const MisArchivos = () => {
               </div>
               <div className="flex items-center gap-4">
                 <span className="text-sm text-gray-600 w-20">{file.size || '—'}</span>
-                <span className="text-sm text-gray-600 w-32">{file.owner}</span>
+                <span className="text-sm text-gray-600 w-32 truncate">
+                  {etiquetaCompartida(file) ? `Compartida por ${etiquetaCompartida(file)}` : file.owner}
+                </span>
                 <DropdownMenu file={file} />
               </div>
             </Card>
@@ -2054,9 +2093,11 @@ const MisArchivos = () => {
               <Card className="p-4 border-l-4 border-l-purple-500">
                 <div className="flex items-center justify-between">
                   <div>
-                    <p className="text-sm text-gray-600">Compartidos</p>
+                    <p className="text-sm text-gray-600">{esAdministrador ? 'Compartidos' : 'Compartidos conmigo'}</p>
                     <p className="text-2xl font-bold text-purple-600">
-                      {cargandoEnviadas ? '—' : compartidosActivos.length}
+                      {esAdministrador
+                        ? (cargandoEnviadas ? '—' : compartidosActivos.length)
+                        : (cargandoRecibidas ? '—' : recibidas.length)}
                     </p>
                   </div>
                   <div className="h-12 w-12 rounded-full bg-purple-100 flex items-center justify-center">
@@ -2081,7 +2122,7 @@ const MisArchivos = () => {
 
             {/* Tabs */}
             <Tabs className="space-y-4">
-              <TabsList className={`grid w-full ${esAdministrador ? 'grid-cols-3' : 'grid-cols-2'} lg:w-[600px]`}>
+              <TabsList className={`grid w-full ${puedeVerCompartidos ? 'grid-cols-3' : 'grid-cols-2'} lg:w-[600px]`}>
                 <TabsTrigger
                   value="mis-archivos"
                   active={activeTab === 'mis-archivos'}
@@ -2091,7 +2132,7 @@ const MisArchivos = () => {
                   <Folder className="h-4 w-4" />
                   Mis Archivos
                 </TabsTrigger>
-                {esAdministrador && (
+                {puedeVerCompartidos && (
                   <TabsTrigger
                     value="compartidos"
                     active={activeTab === 'compartidos'}
@@ -2285,9 +2326,11 @@ const MisArchivos = () => {
               </TabsContent>
 
               {/* Compartidos Tab (solo administrador) */}
-              {esAdministrador && (
+              {puedeVerCompartidos && (
               <TabsContent value="compartidos" active={activeTab} className="space-y-4">
-                <Card>
+                {/* Solo el administrador ve lo que ha compartido; los demás ven únicamente lo recibido. */}
+                {esAdministrador && (
+<Card>
                   <div className="p-4 border-b bg-gray-50">
                     <h3 className="font-semibold">Archivos Compartidos</h3>
                     <p className="text-sm text-gray-600">
@@ -2362,6 +2405,8 @@ const MisArchivos = () => {
                     </div>
                   )}
                 </Card>
+                )}
+                )}
 
                 <Card>
                   <div className="p-4 border-b bg-gray-50">
@@ -2410,6 +2455,19 @@ const MisArchivos = () => {
                                   <Badge variant="outline" className="text-xs bg-purple-50 text-purple-700 border-purple-200">
                                     {capitalizar(item.permiso)}
                                   </Badge>
+                                  {item.recursoId != null && String(item.tipoRecurso).toLowerCase().includes('carpeta') && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      className="h-7 text-xs"
+                                      data-testid="abrir-carpeta-compartida"
+                                      onClick={() => abrirCompartido(item)}
+                                    >
+                                      <FolderOpen className="h-3 w-3 mr-1" />
+                                      Abrir carpeta
+                                    </Button>
+                                  )}
                                 </div>
                               </div>
                             </div>
