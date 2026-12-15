@@ -9,6 +9,7 @@ import Error404 from '../error404/error404';
 import ModalDocumentoVencido from '../ui/modal-documento-vencido';
 import { 
   ArrowLeft,
+  Lock,
   Plus,
   Search,
   CalendarClock,
@@ -299,6 +300,9 @@ const construirDocumento = (requerido, registro, carpeta, archivos) => {
     requeridoId: requerido.id,
     documentoId: registro?.id ?? null,
     archivoId: archivo?.id ?? null,
+    // Carpeta de origen y permisos efectivos del archivo (ACL del backend).
+    carpetaId: carpeta.id,
+    permisosArchivo: Array.isArray(archivo?.permisos) ? archivo.permisos : null,
     name: requerido.nombre,
     nombre: requerido.nombre,
     status: present ? 'present' : 'missing',
@@ -381,6 +385,53 @@ const construirCarpeta = (dto, indice, requeridos, tramites, archivos) => {
   };
 };
 
+// ── Control de acceso a documentos ──────────────────────────────────────────
+const MENSAJE_SIN_ACCESO = 'No tiene acceso a este documento';
+const ETIQUETA_ACCION = { ver: 'ver', descargar: 'descargar', editar: 'modificar', eliminar: 'eliminar' };
+const TODOS_LOS_PERMISOS = { ver: true, descargar: true, editar: true, eliminar: true };
+
+/**
+ * Acciones que el usuario autenticado puede hacer sobre un documento del expediente.
+ * El dueño de la carpeta puede todo; a un tercero se le aplican los permisos
+ * efectivos del archivo (si ya tiene archivo) o los de la carpeta compartida.
+ */
+const calcularAccesosDocumento = (documento, carpeta) => {
+  if (!carpeta) return { ...TODOS_LOS_PERMISOS };
+  if (carpeta.esPropietario) return { ...TODOS_LOS_PERMISOS };
+  const lista =
+    documento?.archivoId && Array.isArray(documento?.permisosArchivo)
+      ? documento.permisosArchivo
+      : Array.isArray(carpeta.permisos)
+        ? carpeta.permisos
+        : [];
+  const puede = (clave) => lista.includes(clave);
+  return {
+    ver: puede('ver') || puede('leer'),
+    descargar: puede('descargar'),
+    editar: puede('modificar'),
+    eliminar: puede('eliminar'),
+  };
+};
+
+const VERBO_ACCION = {
+  ver: 'visualizarlo',
+  descargar: 'descargarlo',
+  editar: 'modificarlo',
+  eliminar: 'eliminarlo',
+};
+
+const mensajeSinAcceso = (accion, documento) => {
+  const nombre = documento?.name || documento?.nombre || 'este documento';
+  const requerido = ETIQUETA_ACCION[accion] || accion;
+  return `No tiene acceso a este documento ("${nombre}"). Se requiere el permiso "${requerido}" para ${
+    VERBO_ACCION[accion] || accion
+  }.`;
+};
+
+/** Clases de un botón sin permiso: se ve inhabilitado en gris pero avisa al pulsarlo. */
+const claseBotonPermiso = (permitido, base) =>
+  permitido ? base : `${base} cursor-not-allowed opacity-40 grayscale hover:bg-transparent hover:text-gray-500`;
+
 const buscarCarpeta = (carpetas, carpetaId) => {
   if (carpetaId === null || carpetaId === undefined) return null;
   for (const carpeta of carpetas) {
@@ -456,6 +507,8 @@ const DocumentUploadGrid = ({
   onFileView,
   onFileDownload,
   onSaveText,
+  onDeleteText,
+  onSinAcceso,
   onMassUpload,
   onRenameFolder,
   onShareFolder,
@@ -472,6 +525,12 @@ const DocumentUploadGrid = ({
   // El checklist sale del catálogo de requisitos (backend) cruzado con los
   // documentos registrados en la carpeta; no hay listas escritas a mano.
   const documentos = folder?.documents || [];
+
+  // Acciones permitidas sobre la carpeta abierta y sobre cada documento.
+  const accesosCarpeta = calcularAccesosDocumento(null, folder);
+  const permisosCarpeta = Array.isArray(folder?.permisos) ? folder.permisos : [];
+  const puedeCarpeta = (accion) => Boolean(folder?.esPropietario) || permisosCarpeta.includes(accion);
+  const avisar = (accion, document) => onSinAcceso?.(accion, document);
 
   const getIconColor = (color) => {
     const colors = {
@@ -621,33 +680,37 @@ const DocumentUploadGrid = ({
         </div>
         <div className="flex flex-wrap items-center gap-2">
           <button
-            onClick={onRenameFolder}
-            className="flex items-center gap-1.5 px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm"
+            onClick={puedeCarpeta('modificar') ? onRenameFolder : () => avisar('editar', null)}
+            aria-disabled={!puedeCarpeta('modificar') || undefined}
+            className={claseBotonPermiso(puedeCarpeta('modificar'), "flex items-center gap-1.5 px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm")}
             title="Renombrar subcarpeta"
           >
             <Pencil className="h-4 w-4" />
             Renombrar
           </button>
           <button
-            onClick={onShareFolder}
-            className="flex items-center gap-1.5 px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm"
+            onClick={puedeCarpeta('compartir') ? onShareFolder : () => avisar('compartir', null)}
+            aria-disabled={!puedeCarpeta('compartir') || undefined}
+            className={claseBotonPermiso(puedeCarpeta('compartir'), "flex items-center gap-1.5 px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors text-sm")}
             title="Compartir subcarpeta"
           >
             <UserCheck className="h-4 w-4" />
             Compartir
           </button>
           <button
-            onClick={onDeleteFolder}
-            className="flex items-center gap-1.5 px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors text-sm"
+            onClick={puedeCarpeta('eliminar') ? onDeleteFolder : () => avisar('eliminar', null)}
+            aria-disabled={!puedeCarpeta('eliminar') || undefined}
+            className={claseBotonPermiso(puedeCarpeta('eliminar'), "flex items-center gap-1.5 px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors text-sm")}
             title="Eliminar subcarpeta"
           >
             <Trash2 className="h-4 w-4" />
             Eliminar
           </button>
           <button 
-            onClick={handleMassUploadClick}
-            disabled={isPending}
-            className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed"
+            onClick={accesosCarpeta.editar ? handleMassUploadClick : () => avisar('editar', { name: 'Subida masiva' })}
+            disabled={accesosCarpeta.editar && isPending}
+            aria-disabled={!accesosCarpeta.editar || undefined}
+            className={claseBotonPermiso(accesosCarpeta.editar, "flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors disabled:opacity-60 disabled:cursor-not-allowed")}
           >
             <Files className="h-4 w-4" />
             Subida Masiva
@@ -671,6 +734,7 @@ const DocumentUploadGrid = ({
             const status = document.status === 'present' ? 'uploaded' : 'pending';
             const IconComponent = document.icon;
             const subiendoEste = subida?.clave === `${folder?.id}-${document.id}`;
+            const accesos = calcularAccesosDocumento(document, folder);
 
             return (
               <div 
@@ -718,13 +782,18 @@ const DocumentUploadGrid = ({
                       aria-label={document.name}
                       placeholder={document.name.includes('Correo') ? 'nombre@correo.com' : '10 dígitos'}
                       value={getTextFieldValue(document)}
+                      readOnly={!accesos.editar}
+                      onClick={!accesos.editar ? () => avisar('editar', document) : undefined}
+                      aria-disabled={!accesos.editar || undefined}
                       onChange={(e) => {
                         const valor = document.name.includes('Correo')
                           ? e.target.value
                           : e.target.value.replace(/\D/g, '').slice(0, 10);
                         handleTextFieldChange(document, valor);
                       }}
-                      className="w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-1 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500"
+                      className={`w-full px-3 py-2 border border-gray-300 rounded-lg text-sm mb-1 focus:outline-none focus:border-blue-500 focus:ring-1 focus:ring-blue-500 ${
+                        accesos.editar ? '' : 'bg-gray-100 text-gray-500 cursor-not-allowed'
+                      }`}
                     />
                     <p className="text-[11px] text-gray-500 mb-3">
                       {document.name.includes('Correo')
@@ -756,19 +825,48 @@ const DocumentUploadGrid = ({
                 {/* Botones de acción */}
                 <div className="flex gap-2">
                   {document.type === 'text' ? (
-                    <button
-                      onClick={() => onSaveText?.(document, getTextFieldValue(document))}
-                      className="flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium disabled:opacity-60 disabled:cursor-not-allowed"
-                      disabled={isPending || !getTextFieldValue(document)}
-                    >
-                      Guardar
-                    </button>
+                    <>
+                      <button
+                        onClick={
+                          accesos.editar
+                            ? () => onSaveText?.(document, getTextFieldValue(document))
+                            : () => avisar('editar', document)
+                        }
+                        className={claseBotonPermiso(accesos.editar, "flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium disabled:opacity-60 disabled:cursor-not-allowed")}
+                        disabled={accesos.editar && (isPending || !getTextFieldValue(document))}
+                        aria-disabled={!accesos.editar || undefined}
+                        data-testid={`editar-texto-${document.id}`}
+                        title="Editar"
+                      >
+                        Guardar
+                      </button>
+                      <button
+                        onClick={
+                          accesos.eliminar
+                            ? () => onDeleteText?.(document)
+                            : () => avisar('eliminar', document)
+                        }
+                        disabled={
+                          accesos.eliminar && (isPending || (!document.documentoId && !getTextFieldValue(document)))
+                        }
+                        aria-disabled={!accesos.eliminar || undefined}
+                        className={claseBotonPermiso(accesos.eliminar, "px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed")}
+                        title="Eliminar (baja lógica)"
+                      >
+                        <Trash2 className="h-4 w-4" />
+                      </button>
+                    </>
                   ) : (
                     <>
                       <button
-                        onClick={() => handleFileUploadClick(document)}
-                        disabled={isPending}
-                        className="flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed"
+                        onClick={
+                          accesos.editar
+                            ? () => handleFileUploadClick(document)
+                            : () => avisar('editar', document)
+                        }
+                        disabled={accesos.editar && isPending}
+                        aria-disabled={!accesos.editar || undefined}
+                        className={claseBotonPermiso(accesos.editar, "flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium flex items-center justify-center gap-2 disabled:opacity-60 disabled:cursor-not-allowed")}
                       >
                         {subiendoEste ? (
                           <>
@@ -783,25 +881,28 @@ const DocumentUploadGrid = ({
                         )}
                       </button>
                       <button
-                        onClick={() => onFileView?.(document)}
+                        onClick={accesos.ver ? () => onFileView?.(document) : () => avisar('ver', document)}
                         disabled={!uploadedFile}
-                        className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        aria-disabled={!accesos.ver || undefined}
+                        className={claseBotonPermiso(accesos.ver, "px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed")}
                         title="Ver archivo"
                       >
                         <Eye className="h-4 w-4" />
                       </button>
                       <button
-                        onClick={() => onFileDownload?.(document)}
+                        onClick={accesos.descargar ? () => onFileDownload?.(document) : () => avisar('descargar', document)}
                         disabled={!uploadedFile}
-                        className="px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        aria-disabled={!accesos.descargar || undefined}
+                        className={claseBotonPermiso(accesos.descargar, "px-3 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed")}
                         title="Descargar"
                       >
                         <Download className="h-4 w-4" />
                       </button>
                       <button
-                        onClick={() => onFileDelete?.(document)}
-                        disabled={isPending || !uploadedFile}
-                        className="px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed"
+                        onClick={accesos.eliminar ? () => onFileDelete?.(document) : () => avisar('eliminar', document)}
+                        disabled={!uploadedFile || (accesos.eliminar && isPending)}
+                        aria-disabled={!accesos.eliminar || undefined}
+                        className={claseBotonPermiso(accesos.eliminar, "px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed")}
                         title="Eliminar"
                       >
                         <Trash2 className="h-4 w-4" />
@@ -1233,6 +1334,9 @@ const TramitesNotariales = () => {
   // Estado para subida masiva
   const [showMassUploadModal, setShowMassUploadModal] = useState(false);
   const [massUploadFiles, setMassUploadFiles] = useState([]);
+  // Aviso modal cuando el usuario intenta una acción sin permiso (ver, editar, descargar, eliminar).
+  const [alertaAcceso, setAlertaAcceso] = useState(null);
+
   // Estado para modal de permisos
   const [showPermissionsModal, setShowPermissionsModal] = useState(false);
   const [selectedFolderForPermissionsId, setSelectedFolderForPermissionsId] = useState(null);
@@ -1365,6 +1469,13 @@ const TramitesNotariales = () => {
 
     if (pendientes.length === 0) {
       toast('No hay datos nuevos por guardar', { icon: 'ℹ️' });
+      return;
+    }
+
+    // Sin permiso de modificar no se guarda ningún dato de texto.
+    const sinEditar = pendientes.find((doc) => !calcularAccesosDocumento(doc, selectedFolder).editar);
+    if (sinEditar) {
+      avisarSinAcceso('editar', sinEditar);
       return;
     }
 
@@ -2349,6 +2460,7 @@ const TramitesNotariales = () => {
 
   // Función para subir archivo individual (click)
   const handleUpload = (document) => {
+    if (!tienePermiso('editar', document)) return;
     // Crear input file dinámicamente
     const input = document.createElement('input');
     input.type = 'file';
@@ -2369,6 +2481,7 @@ const TramitesNotariales = () => {
   // Función para subida masiva
   const handleMassUpload = () => {
     if (!selectedFolder) return;
+    if (!tienePermiso('editar', { name: 'Subida masiva' }, selectedFolder)) return;
 
     // Crear input file para subida masiva
     const input = document.createElement('input');
@@ -2394,6 +2507,7 @@ const TramitesNotariales = () => {
   const handleDocumentFileUpload = (document, file, carpeta, { reemplazar = false } = {}) => {
     const destino = carpeta || selectedSubfolder || selectedFolder;
     if (!destino || !document || !file) return;
+    if (!tienePermiso('editar', document, destino)) return;
 
     const archivoAnterior = reemplazar ? document.archivoId : null;
     const clave = `${destino.id}-${document.id}`;
@@ -2453,7 +2567,7 @@ const TramitesNotariales = () => {
           }
         },
         onError: (e) => {
-          toast.error(e.message || 'No se pudo subir el documento');
+          if (!esErrorSinAcceso(e, 'editar', document)) toast.error(e.message || 'No se pudo subir el documento');
           setSubida(null);
         },
       }
@@ -2465,6 +2579,7 @@ const TramitesNotariales = () => {
     // En la vista de subcarpeta el destino es la subcarpeta abierta.
     const destino = selectedSubfolder || selectedFolder;
     if (!destino) return;
+    if (!tienePermiso('editar', { name: 'Subida masiva' }, destino)) return;
 
     const asignaciones = [];
     asignarArchivosATarjetas(massUploadFiles, destino.documents).forEach(({ file, doc }) => {
@@ -2508,6 +2623,7 @@ const TramitesNotariales = () => {
 
   // Guarda el valor de un campo de texto del grid de subida.
   const handleSaveTextDocument = (carpeta, document, valorTexto) => {
+    if (carpeta && !tienePermiso('editar', document, carpeta)) return;
     if (!carpeta || !valorTexto || !valorTexto.trim()) {
       toast.error('Capture el valor antes de guardar');
       return;
@@ -2533,13 +2649,48 @@ const TramitesNotariales = () => {
       },
       {
         onSuccess: () => toast.success(`"${document.name}" guardado`),
-        onError: (e) => toast.error(e.message || 'No se pudieron guardar los datos'),
+        onError: (e) => {
+          if (!esErrorSinAcceso(e, 'editar', document)) toast.error(e.message || 'No se pudieron guardar los datos');
+        },
+      }
+    );
+  };
+
+  // Elimina (baja lógica) un dato capturado como texto (teléfono, correo). El registro
+  // de trámite queda inactivo (Eliminada = true) y la casilla vuelve a "Faltan datos".
+  const handleDeleteTextDocument = (carpeta, document) => {
+    if (!document) return;
+    if (!tienePermiso('eliminar', document, carpeta)) return;
+    if (!document.documentoId && !document.valorTexto) {
+      toast.error('El dato aún no está guardado');
+      return;
+    }
+    const nombre = document.name || 'el dato';
+    if (!window.confirm(`¿Eliminar "${nombre}"? Se dará de baja lógica y podrás capturarlo de nuevo.`)) return;
+    eliminarDocumento.mutate(
+      { documentoId: document.documentoId, archivoId: null },
+      {
+        onSuccess: () => {
+          toast.success(`"${nombre}" eliminado (baja lógica)`);
+          if (carpeta?.id) {
+            const clave = `${carpeta.id}-${document.id}`;
+            setTextFieldValues((prev) => {
+              const copia = { ...prev };
+              delete copia[clave];
+              return copia;
+            });
+          }
+        },
+        onError: (e) => {
+          if (!esErrorSinAcceso(e, 'eliminar', document)) toast.error(e.message || 'No se pudo eliminar el dato');
+        },
       }
     );
   };
 
   // Elimina (baja lógica) el documento de trámite del requisito.
   const handleDeleteDocument = (document, carpeta) => {
+    if (!tienePermiso('eliminar', document, carpeta)) return;
     if (!document?.documentoId && !document?.archivoId) {
       toast.error('El documento aún no tiene un registro que eliminar');
       return;
@@ -2550,7 +2701,9 @@ const TramitesNotariales = () => {
       { documentoId: document.documentoId, archivoId: document.archivoId },
       {
       onSuccess: () => toast.success(`"${document.name}" eliminado`),
-      onError: (e) => toast.error(e.message || 'No se pudo eliminar el documento'),
+      onError: (e) => {
+        if (!esErrorSinAcceso(e, 'eliminar', document)) toast.error(e.message || 'No se pudo eliminar el documento');
+      },
       }
     );
   };
@@ -2561,15 +2714,90 @@ const TramitesNotariales = () => {
       toast.error(`No hay archivo disponible para: ${document?.name || 'el documento'}`);
       return;
     }
+    if (!tienePermiso('ver', document)) return;
     try {
       await archivosService.abrirEnPestana(document.archivoId);
     } catch (e) {
-      toast.error(e.message || 'No se pudo abrir el archivo');
+      if (!esErrorSinAcceso(e, 'ver', document)) toast.error(e.message || 'No se pudo abrir el archivo');
     }
+  };
+
+  // Carpeta del documento: la del visor, la subcarpeta abierta, la carpeta seleccionada
+  // o la que quedó guardada en el documento al construirlo.
+  const carpetaDeDocumento = (documento, carpetaPreferida) =>
+    carpetaPreferida ||
+    documentoCarpeta ||
+    selectedSubfolder ||
+    selectedFolder ||
+    buscarCarpeta(folders, documento?.carpetaId) ||
+    null;
+
+  const avisarSinAcceso = (accion, documento) => {
+    setAlertaAcceso({
+      mensaje: mensajeSinAcceso(accion, documento),
+      accion,
+      nombre: documento?.name || documento?.nombre || '',
+    });
+    // Un solo aviso vigente (se reemplaza, no se apilan) mientras siga en pantalla.
+    toast.error(MENSAJE_SIN_ACCESO, { id: 'alerta-sin-acceso-documento', duration: 2500 });
+  };
+
+  /** True si el usuario puede hacer la acción; si no, muestra la alerta de "sin acceso". */
+  const tienePermiso = (accion, documento, carpeta) => {
+    const carpetaReal = carpetaDeDocumento(documento, carpeta);
+    if (calcularAccesosDocumento(documento, carpetaReal)[accion]) return true;
+    avisarSinAcceso(accion, documento);
+    return false;
+  };
+
+  /** El backend respondió 403 (permiso revocado mientras la pantalla estaba abierta). */
+  const esErrorSinAcceso = (error, accion, documento) => {
+    if (!error || error.status !== 403) return false;
+    avisarSinAcceso(accion, documento);
+    return true;
+  };
+
+  // Alerta modal: el usuario intentó una acción para la que no tiene permiso.
+  const renderAlertaSinAcceso = () => {
+    if (!alertaAcceso) return null;
+    return (
+      <div
+        className="fixed inset-0 bg-black bg-opacity-50 flex items-center justify-center z-[60] p-4"
+        data-testid="alerta-sin-acceso"
+      >
+        <div role="alertdialog" aria-modal="true" className="bg-white rounded-lg max-w-md w-full shadow-xl">
+          <div className="flex items-center gap-3 p-5 border-b border-gray-200">
+            <div className="p-2 bg-red-100 rounded-lg">
+              <Lock className="h-6 w-6 text-red-600" />
+            </div>
+            <h3 className="text-lg font-semibold text-gray-900">{MENSAJE_SIN_ACCESO}</h3>
+          </div>
+          <div className="p-5">
+            <p className="text-sm text-gray-700" data-testid="mensaje-sin-acceso">
+              {alertaAcceso.mensaje}
+            </p>
+            <p className="text-xs text-gray-500 mt-2">
+              Pide a Trámites Notariales que te otorgue el permiso necesario para este documento.
+            </p>
+          </div>
+          <div className="flex justify-end p-4 border-t border-gray-200">
+            <button
+              type="button"
+              autoFocus
+              onClick={() => setAlertaAcceso(null)}
+              className="px-4 py-2 bg-gray-600 text-white rounded-lg hover:bg-gray-700 transition-colors"
+            >
+              Entendido
+            </button>
+          </div>
+        </div>
+      </div>
+    );
   };
 
   // Abre el visor del documento dentro del módulo (sin salir a otra pestaña).
   const handleView = (document, carpeta) => {
+    if (!tienePermiso('ver', document, carpeta)) return;
     setSelectedDocument(document);
     setDocumentoCarpeta(carpeta || selectedSubfolder || selectedFolder || null);
     setShowDocumentModal(true);
@@ -2592,6 +2820,7 @@ const TramitesNotariales = () => {
 
   const handleRenameDocumentFile = (nombre) => {
     if (!selectedDocument) return;
+    if (!tienePermiso('editar', selectedDocument)) return;
     renombrarDocumento.mutate(
       { document: selectedDocument, nombre },
       {
@@ -2601,22 +2830,25 @@ const TramitesNotariales = () => {
             actual ? { ...actual, nombreArchivo: limpio, nombreArchivoOriginal: limpio } : actual
           );
         },
-        onError: (e) => toast.error(e.message || 'No se pudo renombrar el archivo'),
+        onError: (e) => {
+          if (!esErrorSinAcceso(e, 'editar', selectedDocument)) toast.error(e.message || 'No se pudo renombrar el archivo');
+        },
       }
     );
   };
 
   // Función para descargar documento
-  const handleDownload = async (document) => {
+  const handleDownload = async (document, carpeta) => {
     if (!document?.archivoId) {
       toast.error(`No hay archivo disponible para: ${document?.name || 'el documento'}`);
       return;
     }
+    if (!tienePermiso('descargar', document, carpeta)) return;
     try {
       const { blob, nombre } = await archivosService.descargar(document.archivoId);
       guardarBlob(blob, nombre || document.nombreArchivo || document.name);
     } catch (e) {
-      toast.error(e.message || 'No se pudo descargar el documento');
+      if (!esErrorSinAcceso(e, 'descargar', document)) toast.error(e.message || 'No se pudo descargar el documento');
     }
   };
 
@@ -3380,10 +3612,13 @@ const TramitesNotariales = () => {
 
     const carpeta = documentoCarpeta || selectedSubfolder || selectedFolder;
     const claveSubida = carpeta && selectedDocument ? `${carpeta.id}-${selectedDocument.id}` : null;
+    const accesosVisor = calcularAccesosDocumento(selectedDocument, carpeta);
 
     return (
       <VisorDocumentoModal
         documento={selectedDocument}
+        permisos={accesosVisor}
+        onSinAcceso={(accion, documento) => avisarSinAcceso(accion, documento)}
         onClose={closeModal}
         onDescargar={handleDownload}
         onSubir={(documento) => {
@@ -3464,8 +3699,13 @@ const TramitesNotariales = () => {
               Nueva Subcarpeta
             </button>
             <button 
-              onClick={handleMassUpload}
-              className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors"
+              onClick={
+                calcularAccesosDocumento(null, selectedFolder).editar
+                  ? handleMassUpload
+                  : () => avisarSinAcceso('editar', { name: 'Subida masiva' })
+              }
+              aria-disabled={!calcularAccesosDocumento(null, selectedFolder).editar || undefined}
+              className={claseBotonPermiso(calcularAccesosDocumento(null, selectedFolder).editar, "flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium")}
             >
               <Files className="h-4 w-4" />
               Subida Masiva
@@ -3616,6 +3856,7 @@ const TramitesNotariales = () => {
 
     // Usar los documentos del selectedFolder
     const documentos = selectedFolder.documents || [];
+    const accesosCarpeta = calcularAccesosDocumento(null, selectedFolder);
 
     return (
       <div className="bg-white rounded-lg border border-gray-200">
@@ -3651,15 +3892,23 @@ const TramitesNotariales = () => {
             </div>
           </div>
           <button
-            onClick={() => setShowCreateSubfolderModal(true)}
-            className="flex items-center gap-2 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap"
+            onClick={
+              accesosCarpeta.editar
+                ? () => setShowCreateSubfolderModal(true)
+                : () => avisarSinAcceso('editar', { name: 'Nueva subcarpeta' })
+            }
+            aria-disabled={!accesosCarpeta.editar || undefined}
+            className={claseBotonPermiso(accesosCarpeta.editar, "flex items-center gap-2 px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors whitespace-nowrap")}
           >
             <FolderPlus className="h-4 w-4" />
             Nueva Subcarpeta
           </button>
           <button 
-            onClick={handleMassUpload}
-            className="flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium"
+            onClick={
+              accesosCarpeta.editar ? handleMassUpload : () => avisarSinAcceso('editar', { name: 'Subida masiva' })
+            }
+            aria-disabled={!accesosCarpeta.editar || undefined}
+            className={claseBotonPermiso(accesosCarpeta.editar, "flex items-center gap-2 px-4 py-2 bg-green-600 text-white rounded-lg hover:bg-green-700 transition-colors font-medium")}
           >
             <Upload className="h-4 w-4" />
             Subida Masiva
@@ -3693,6 +3942,8 @@ const TramitesNotariales = () => {
                   : null;
                 const status = document.status === 'present' ? 'uploaded' : 'pending';
                 const isTextField = document.type === 'text';
+                const accesos = calcularAccesosDocumento(document, selectedFolder);
+                const valorTextoActual = textFieldValues[fileKey] ?? document.valorTexto ?? '';
 
                 return (
                   <div
@@ -3741,6 +3992,9 @@ const TramitesNotariales = () => {
                             autoComplete={document.name.includes('Correo') ? 'email' : 'tel'}
                             aria-label={document.name}
                             value={textFieldValues[fileKey] ?? document.valorTexto ?? ''}
+                            readOnly={!accesos.editar}
+                            onClick={!accesos.editar ? () => avisarSinAcceso('editar', document) : undefined}
+                            aria-disabled={!accesos.editar || undefined}
                             onChange={(e) => {
                               // El teléfono solo acepta 10 dígitos; el correo, texto libre.
                               const valor = document.name.includes('Correo')
@@ -3749,33 +4003,82 @@ const TramitesNotariales = () => {
                               setTextFieldValues({ ...textFieldValues, [fileKey]: valor });
                             }}
                             placeholder={document.name.includes('Correo') ? 'nombre@correo.com' : '10 dígitos'}
-                            className="w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm"
+                            className={`w-full px-3 py-2 border border-gray-300 rounded-lg focus:ring-2 focus:ring-blue-500 focus:border-transparent text-sm ${
+                              accesos.editar ? '' : 'bg-gray-100 text-gray-500 cursor-not-allowed'
+                            }`}
                           />
                           <p className="text-[11px] text-gray-500">
                             {document.name.includes('Correo')
                               ? 'Formato: nombre@dominio.com'
                               : 'Exactamente 10 dígitos, sin espacios'}
                           </p>
+                          <div className="flex gap-2">
+                            <button
+                              onClick={
+                                accesos.editar
+                                  ? () => handleSaveTextDocument(selectedFolder, document, valorTextoActual)
+                                  : () => avisarSinAcceso('editar', document)
+                              }
+                              disabled={accesos.editar && (guardarTexto.isPending || !valorTextoActual.trim())}
+                              aria-disabled={!accesos.editar || undefined}
+                              data-testid={`guardar-texto-${document.id}`}
+                              title="Editar"
+                              className={claseBotonPermiso(accesos.editar, "flex-1 px-3 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors text-sm font-medium disabled:opacity-60 disabled:cursor-not-allowed")}
+                            >
+                              Guardar
+                            </button>
+                            <button
+                              onClick={
+                                accesos.eliminar
+                                  ? () => handleDeleteTextDocument(selectedFolder, document)
+                                  : () => avisarSinAcceso('eliminar', document)
+                              }
+                              disabled={
+                                accesos.eliminar &&
+                                (eliminarDocumento.isPending || (!document.documentoId && !document.valorTexto))
+                              }
+                              aria-disabled={!accesos.eliminar || undefined}
+                              data-testid={`eliminar-texto-${document.id}`}
+                              title="Eliminar (baja lógica)"
+                              className={claseBotonPermiso(accesos.eliminar, "px-3 py-2 border border-red-300 text-red-600 rounded-lg hover:bg-red-50 transition-colors disabled:opacity-40 disabled:cursor-not-allowed")}
+                            >
+                              <Trash2 className="h-4 w-4" />
+                            </button>
+                          </div>
                         </>
                       ) : (
                         <>
                           <button
-                            onClick={() => handleUpload(document)}
-                            className="w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium flex items-center justify-center gap-2"
+                            onClick={accesos.editar ? () => handleUpload(document) : () => avisarSinAcceso('editar', document)}
+                            aria-disabled={!accesos.editar || undefined}
+                            className={claseBotonPermiso(accesos.editar, "w-full px-4 py-2 bg-blue-600 text-white rounded-lg hover:bg-blue-700 transition-colors font-medium flex items-center justify-center gap-2")}
                           >
                             <Upload className="h-4 w-4" />
                             Subir
                           </button>
                           <button
-                            onClick={() => handleView(document, selectedFolder)}
-                            className="w-full px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center justify-center gap-2"
+                            onClick={
+                              accesos.ver
+                                ? () => handleView(document, selectedFolder)
+                                : () => avisarSinAcceso('ver', document)
+                            }
+                            aria-disabled={!accesos.ver || undefined}
+                            title="Ver archivo"
+                            className={claseBotonPermiso(accesos.ver, "w-full px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center justify-center gap-2")}
                           >
                             <Eye className="h-4 w-4" />
                             Ver
                           </button>
                           <button
-                            onClick={() => handleDownload(document)}
-                            className="w-full px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center justify-center gap-2"
+                            onClick={
+                              accesos.descargar
+                                ? () => handleDownload(document, selectedFolder)
+                                : () => avisarSinAcceso('descargar', document)
+                            }
+                            disabled={!document.archivoId}
+                            aria-disabled={!accesos.descargar || undefined}
+                            title="Descargar"
+                            className={claseBotonPermiso(accesos.descargar, "w-full px-4 py-2 border border-gray-300 text-gray-700 rounded-lg hover:bg-gray-50 transition-colors flex items-center justify-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed")}
                           >
                             <Download className="h-4 w-4" />
                           </button>
@@ -4523,6 +4826,8 @@ const TramitesNotariales = () => {
         onFileView={(document) => handleView(document, selectedSubfolder)}
         onFileDownload={handleDownload}
         onSaveText={(document, valorTexto) => handleSaveTextDocument(selectedSubfolder, document, valorTexto)}
+        onDeleteText={(document) => handleDeleteTextDocument(selectedSubfolder, document)}
+        onSinAcceso={(accion, documento) => avisarSinAcceso(accion, documento)}
         onRenameFolder={() => openRenameModal(selectedSubfolder)}
         onShareFolder={() => openPermissionsModal(selectedSubfolder)}
         onDeleteFolder={() => {
@@ -5437,6 +5742,7 @@ const TramitesNotariales = () => {
 
       {/* Modales */}
       {renderDocumentModal()}
+      {renderAlertaSinAcceso()}
       <MassUploadModal />
       <PermissionsModal />
       <CreateMainFolderModal />

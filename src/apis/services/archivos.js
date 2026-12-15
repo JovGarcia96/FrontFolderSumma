@@ -63,6 +63,21 @@ export const archivosService = {
     };
   },
 
+  /**
+   * Contenido para la vista previa del visor. Exige permiso de "ver" (no de descargar):
+   * el backend responde inline y registra la visualización en el historial.
+   */
+  async ver(archivoId) {
+    const respuesta = await api.get(endpoints.archivos.ver(archivoId), {
+      responseType: 'blob',
+      timeout: UPLOAD_TIMEOUT_MS,
+    });
+    return {
+      blob: respuesta.data,
+      tipo: respuesta.headers['content-type'],
+    };
+  },
+
   /** URL para abrir en una pestaña; requiere token, por eso se usa el blob. */
   async abrirEnPestana(archivoId) {
     const { blob, tipo } = await this.descargar(archivoId);

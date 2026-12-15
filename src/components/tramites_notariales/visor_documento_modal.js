@@ -4,6 +4,7 @@ import {
   Download,
   FileText,
   Loader2,
+  Lock,
   Pencil,
   RotateCw,
   Save,
@@ -37,6 +38,9 @@ const VisorDocumentoModal = ({
   subida = null,
   guardandoNombre = false,
   reemplazando = false,
+  // Acciones permitidas al usuario (dueño o compartición): ver, descargar, editar, eliminar.
+  permisos = { ver: true, descargar: true, editar: true, eliminar: true },
+  onSinAcceso,
 }) => {
   const [url, setUrl] = useState('');
   const [tipo, setTipo] = useState('');
@@ -52,12 +56,42 @@ const VisorDocumentoModal = ({
   const archivoId = documento?.archivoId;
   const nombreActual = documento?.nombreArchivo || documento?.nombreArchivoOriginal || '';
 
+  // Permisos efectivos y estado "inhabilitado" de cada botón. Sin permiso el botón se
+  // ve en gris y, al pulsarlo, se pide al módulo que muestre la alerta de sin acceso.
+  const puede = {
+    ver: true,
+    descargar: true,
+    editar: true,
+    eliminar: true,
+    ...(permisos || {}),
+  };
+  const puedeVer = puede.ver;
+  const bloqueado = (accion) => !puede[accion];
+  const claseBoton = (permitido, base) =>
+    permitido
+      ? base
+      : `${base} cursor-not-allowed opacity-40 grayscale hover:bg-transparent hover:text-gray-500`;
+  const accionONoS = (permitido, accion, accionReal) =>
+    permitido ? accionReal : () => onSinAcceso?.(accion, documento);
+  const SinAcceso = ({ accion, children, className, onClick, ...resto }) => (
+    <button
+      type="button"
+      onClick={accionONoS(!bloqueado(accion), accion, onClick)}
+      aria-disabled={bloqueado(accion) || undefined}
+      data-bloqueado={bloqueado(accion) || undefined}
+      className={claseBoton(!bloqueado(accion), className)}
+      {...resto}
+    >
+      {children}
+    </button>
+  );
+
   // Descarga el binario cada vez que cambia el archivo del documento.
   useEffect(() => {
     let vigente = true;
     let creada = '';
 
-    if (!archivoId) {
+    if (!archivoId || !puedeVer) {
       setUrl('');
       setTipo('');
       setError('');
@@ -68,7 +102,7 @@ const VisorDocumentoModal = ({
     setError('');
     (async () => {
       try {
-        const { blob, tipo: tipoRespuesta } = await archivosService.descargar(archivoId);
+        const { blob, tipo: tipoRespuesta } = await archivosService.ver(archivoId);
         if (!vigente) return;
         creada = URL.createObjectURL(blob);
         setUrl(creada);
@@ -84,7 +118,7 @@ const VisorDocumentoModal = ({
       vigente = false;
       if (creada) URL.revokeObjectURL(creada);
     };
-  }, [archivoId]);
+  }, [archivoId, puedeVer]);
 
   // El nombre del formulario se sincroniza cuando cambia el documento o se renombra.
   useEffect(() => {
@@ -123,19 +157,35 @@ const VisorDocumentoModal = ({
   const porcentaje = subida?.porcentaje;
 
   const renderVista = () => {
+    if (!puedeVer) {
+      return (
+        <div
+          className="flex min-h-[360px] flex-col items-center justify-center rounded-lg bg-red-50 p-8 text-center"
+          data-testid="visor-sin-acceso"
+        >
+          <Lock className="mb-4 h-14 w-14 text-red-400" />
+          <h4 className="mb-2 text-lg font-medium text-red-900">No tiene acceso a este documento</h4>
+          <p className="max-w-sm text-sm text-red-600">
+            Tu cuenta no tiene el permiso "ver" para "{nombreActual || documento.name}". Pide a Trámites
+            Notariales que te lo otorgue.
+          </p>
+        </div>
+      );
+    }
+
     if (!archivoId) {
       return (
         <div className="flex min-h-[360px] flex-col items-center justify-center rounded-lg bg-red-50 p-8 text-center">
           <AlertCircle className="mb-4 h-16 w-16 text-red-400" />
           <h4 className="mb-2 text-lg font-medium text-red-900">Documento no disponible</h4>
           <p className="mb-4 text-red-600">Este documento aún no ha sido subido</p>
-          <button
-            type="button"
+          <SinAcceso
+            accion="editar"
             onClick={() => onSubir?.(documento)}
             className="rounded-lg bg-red-600 px-4 py-2 text-white transition-colors hover:bg-red-700"
           >
             Subir documento
-          </button>
+          </SinAcceso>
         </div>
       );
     }
@@ -154,14 +204,14 @@ const VisorDocumentoModal = ({
         <div className="flex min-h-[360px] flex-col items-center justify-center rounded-lg bg-amber-50 p-8 text-center">
           <AlertCircle className="mb-3 h-10 w-10 text-amber-500" />
           <p className="mb-3 text-sm text-amber-800">{error}</p>
-          <button
-            type="button"
+          <SinAcceso
+            accion="descargar"
             onClick={() => onDescargar?.(documento)}
             className="flex items-center gap-2 rounded-lg border border-amber-300 bg-white px-4 py-2 text-sm text-amber-800 hover:bg-amber-100"
           >
             <Download className="h-4 w-4" />
             Descargar para revisarlo
-          </button>
+          </SinAcceso>
         </div>
       );
     }
@@ -200,22 +250,22 @@ const VisorDocumentoModal = ({
           revisarlo o súbelo de nuevo en PDF, JPG o PNG.
         </p>
         <div className="flex gap-2">
-          <button
-            type="button"
+          <SinAcceso
+            accion="descargar"
             onClick={() => onDescargar?.(documento)}
             className="flex items-center gap-2 rounded-lg border border-gray-300 bg-white px-4 py-2 text-sm text-gray-700 hover:bg-gray-50"
           >
             <Download className="h-4 w-4" />
             Descargar
-          </button>
-          <button
-            type="button"
+          </SinAcceso>
+          <SinAcceso
+            accion="editar"
             onClick={() => inputArchivo.current?.click()}
             className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white hover:bg-blue-700"
           >
             <Upload className="h-4 w-4" />
             Reemplazar
-          </button>
+          </SinAcceso>
         </div>
       </div>
     );
@@ -323,9 +373,10 @@ const VisorDocumentoModal = ({
                   />
                   <button
                     type="button"
-                    onClick={() => inputArchivo.current?.click()}
-                    disabled={reemplazando}
-                    className="flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white transition-colors hover:bg-blue-700 disabled:opacity-60"
+                    onClick={accionONoS(!bloqueado('editar'), 'editar', () => inputArchivo.current?.click())}
+                    disabled={!bloqueado('editar') && reemplazando}
+                    aria-disabled={bloqueado('editar') || undefined}
+                    className={claseBoton(!bloqueado('editar'), "flex items-center gap-2 rounded-lg bg-blue-600 px-4 py-2 text-sm text-white transition-colors hover:bg-blue-700 disabled:opacity-60")}
                   >
                     {reemplazando ? (
                       <Loader2 className="h-4 w-4 animate-spin" />
@@ -349,6 +400,7 @@ const VisorDocumentoModal = ({
                     <input
                       type="text"
                       value={nombre}
+                      readOnly={bloqueado('editar')}
                       onChange={(e) => setNombre(e.target.value)}
                       data-testid="nombre-archivo"
                       className="min-w-0 flex-1 rounded-lg border border-gray-300 px-3 py-2 text-sm focus:border-blue-500 focus:outline-none"
@@ -356,10 +408,11 @@ const VisorDocumentoModal = ({
                     />
                     <button
                       type="button"
-                      onClick={() => onRenombrar?.(nombreGuardar)}
-                      disabled={!puedeGuardarNombre}
+                      onClick={accionONoS(!bloqueado('editar'), 'editar', () => onRenombrar?.(nombreGuardar))}
+                      disabled={!bloqueado('editar') && !puedeGuardarNombre}
+                      aria-disabled={bloqueado('editar') || undefined}
                       data-testid="guardar-nombre-archivo"
-                      className="flex items-center gap-2 rounded-lg border border-blue-300 bg-white px-3 py-2 text-sm text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50"
+                      className={claseBoton(!bloqueado('editar'), "flex items-center gap-2 rounded-lg border border-blue-300 bg-white px-3 py-2 text-sm text-blue-700 transition-colors hover:bg-blue-100 disabled:opacity-50")}
                     >
                       {guardandoNombre ? (
                         <Loader2 className="h-4 w-4 animate-spin" />
@@ -375,8 +428,9 @@ const VisorDocumentoModal = ({
               {archivoId && (
                 <button
                   type="button"
-                  onClick={() => onEliminar?.(documento)}
-                  className="mt-4 flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-2 text-sm text-red-600 transition-colors hover:bg-red-50"
+                  onClick={accionONoS(!bloqueado('eliminar'), 'eliminar', () => onEliminar?.(documento))}
+                  aria-disabled={bloqueado('eliminar') || undefined}
+                  className={claseBoton(!bloqueado('eliminar'), "mt-4 flex items-center gap-2 rounded-lg border border-red-200 bg-white px-3 py-2 text-sm text-red-600 transition-colors hover:bg-red-50")}
                 >
                   <Trash2 className="h-4 w-4" />
                   Eliminar documento
@@ -398,18 +452,21 @@ const VisorDocumentoModal = ({
           <div className="flex flex-wrap items-center gap-2">
             <button
               type="button"
-              onClick={() => onDescargar?.(documento)}
-              disabled={!archivoId}
-              className="flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50"
+              onClick={accionONoS(!bloqueado('descargar'), 'descargar', () => onDescargar?.(documento))}
+              disabled={!bloqueado('descargar') && !archivoId}
+              aria-disabled={bloqueado('descargar') || undefined}
+              data-testid="btn-descargar-documento"
+              className={claseBoton(!bloqueado('descargar'), "flex items-center gap-2 rounded-lg border border-gray-300 px-4 py-2 text-gray-700 transition-colors hover:bg-gray-50 disabled:opacity-50")}
             >
               <Download className="h-4 w-4" />
               Descargar
             </button>
             <button
               type="button"
-              onClick={() => setEditando((v) => !v)}
+              onClick={accionONoS(!bloqueado('editar'), 'editar', () => setEditando((v) => !v))}
+              aria-disabled={bloqueado('editar') || undefined}
               data-testid="btn-editar-documento"
-              className="flex items-center gap-2 rounded-lg border border-blue-600 px-4 py-2 text-blue-700 transition-colors hover:bg-blue-50"
+              className={claseBoton(!bloqueado('editar'), "flex items-center gap-2 rounded-lg border border-blue-600 px-4 py-2 text-blue-700 transition-colors hover:bg-blue-50")}
             >
               <Pencil className="h-4 w-4" />
               {editando ? 'Ocultar edición' : 'Editar'}

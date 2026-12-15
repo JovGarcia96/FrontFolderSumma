@@ -92,6 +92,8 @@ export const endpoints = {
     byId: (archivoId) => `${API}/Archivos/${id(archivoId)}`,
     upload: `${API}/Archivos/upload`,
     descargar: (archivoId) => `${API}/Archivos/${id(archivoId)}/descargar`,
+    /** Vista previa (inline): exige permiso de ver, no el de descargar. */
+    ver: (archivoId) => `${API}/Archivos/${id(archivoId)}/ver`,
     historial: (archivoId) => `${API}/Archivos/${id(archivoId)}/historial`,
     update: (archivoId) => `${API}/Archivos/${id(archivoId)}`,
     remove: (archivoId) => `${API}/Archivos/${id(archivoId)}`,
