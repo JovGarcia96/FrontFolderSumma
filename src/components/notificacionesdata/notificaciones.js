@@ -177,8 +177,11 @@ const Notificaciones = () => {
   const [emailTo, setEmailTo] = useState('');
   const [emailSubject, setEmailSubject] = useState('');
   const [emailBody, setEmailBody] = useState('');
-  const [whatsappTo, setWhatsappTo] = useState('');
+  // Número principal de WhatsApp por defecto: +52 56 1511 6952
+  const WHATSAPP_PRINCIPAL = '+52 56 1511 6952';
+  const [whatsappTo, setWhatsappTo] = useState(WHATSAPP_PRINCIPAL);
   const [whatsappMessage, setWhatsappMessage] = useState('');
+  const [whatsappEnviado, setWhatsappEnviado] = useState(null);
 
   const handleNavigation = (path) => {
     navigate(path);
@@ -295,8 +298,12 @@ const Notificaciones = () => {
       { destinatarioTelefono: whatsappTo.trim(), mensaje: whatsappMessage.trim() },
       {
         onSuccess: (resultado) => {
-          setWhatsappTo('');
           setWhatsappMessage('');
+          setWhatsappEnviado({
+            url: resultado?.urlWhatsApp || null,
+            numero: resultado?.numeroWhatsApp || null,
+            mensaje: resultado?.mensaje || 'Mensaje de WhatsApp registrado',
+          });
           toast.success(resultado?.mensaje || 'Mensaje de WhatsApp registrado');
         },
         onError: (error) => toast.error(error.message || 'Error al enviar el mensaje de WhatsApp'),
@@ -495,12 +502,15 @@ const Notificaciones = () => {
                     <form onSubmit={handleWhatsAppNotification}>
                       <Input
                         type="text"
-                        placeholder="Para (número WhatsApp)"
-                        className="mb-2"
-                        required
+                        placeholder={`Para (WhatsApp principal ${WHATSAPP_PRINCIPAL})`}
+                        className="mb-1"
                         value={whatsappTo}
                         onChange={(e) => setWhatsappTo(e.target.value)}
                       />
+                      <p className="text-xs text-gray-500 mb-2">
+                        Número principal: <span className="font-medium text-gray-700">{WHATSAPP_PRINCIPAL}</span>.
+                        Puedes cambiarlo o borrarlo para usar el principal.
+                      </p>
                       <Input
                         type="text"
                         placeholder="Mensaje de WhatsApp"
@@ -526,6 +536,26 @@ const Notificaciones = () => {
                           </>
                         )}
                       </Button>
+                      {whatsappEnviado && (
+                        <div className="mt-3 p-3 bg-green-50 border border-green-200 rounded-md text-sm">
+                          <p className="text-green-800 mb-2">
+                            {whatsappEnviado.numero
+                              ? `Mensaje listo para enviar a +${whatsappEnviado.numero}.`
+                              : whatsappEnviado.mensaje}
+                          </p>
+                          {whatsappEnviado.url && (
+                            <a
+                              href={whatsappEnviado.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex items-center gap-2 px-3 py-2 rounded-md bg-green-600 hover:bg-green-700 text-white font-medium"
+                            >
+                              <MessageCircle className="h-4 w-4" />
+                              Abrir WhatsApp y enviar
+                            </a>
+                          )}
+                        </div>
+                      )}
                     </form>
                   </CardContent>
                 </Card>

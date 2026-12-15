@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useLocation } from 'react-router-dom';
 import { useQuery } from '@tanstack/react-query';
 import Header from '../head/head';
 import Sidebar from '../layout/sidebar';
@@ -491,7 +491,7 @@ const Tabs = ({ children, value, onValueChange, className = "" }) => (
 );
 
 const TabsList = ({ children, className = "" }) => (
-  <div className={`inline-flex h-10 items-center justify-center rounded-md p-1 ${className}`}>
+  <div role="tablist" className={`inline-flex h-10 items-center justify-center rounded-md p-1 ${className}`}>
     {children}
   </div>
 );
@@ -500,6 +500,9 @@ const TabsTrigger = ({ children, value, className = "" }) => {
   const { value: activo, onChange } = React.useContext(TabsContext);
   return (
     <button
+      role="tab"
+      aria-selected={activo === value}
+      data-state={activo === value ? "active" : "inactive"}
       className={`inline-flex items-center justify-center whitespace-nowrap rounded-sm px-3 py-1.5 text-sm font-medium ring-offset-white transition-all focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-blue-500 focus-visible:ring-offset-2 disabled:pointer-events-none disabled:opacity-50 ${
         activo === value ? "bg-white text-gray-900 shadow-sm" : "text-gray-600 hover:text-gray-900"
       } ${className}`}
@@ -655,7 +658,24 @@ const PanelControl = () => {
   // Usuario autenticado: evita que un administrador se quite a sí mismo todos los módulos.
   const { usuario: usuarioSesion } = useSession();
 
-  const [activeTab, setActiveTab] = useState("overview");
+  // Pestaña inicial según ?section= (el menú lateral "Configuraciones" abre la pestaña Configuraciones).
+  const SECCION_A_TAB = { resumen: 'overview', usuarios: 'users', roles: 'roles', configuraciones: 'system' };
+  const location = useLocation();
+  const seccionInicial = new URLSearchParams(location.search).get('section');
+  const [activeTab, setActiveTab] = useState(SECCION_A_TAB[seccionInicial] || 'overview');
+
+  // Si cambia la URL con la vista ya abierta (clic en el menú), cambia la pestaña.
+  useEffect(() => {
+    const seccion = new URLSearchParams(location.search).get('section');
+    if (seccion && SECCION_A_TAB[seccion]) setActiveTab(SECCION_A_TAB[seccion]);
+  }, [location.search]);
+
+  // Al cambiar de pestaña se refleja en la URL (sin recargar) para que el menú marque la sección.
+  const cambiarTab = (valor) => {
+    setActiveTab(valor);
+    const seccion = Object.keys(SECCION_A_TAB).find((k) => SECCION_A_TAB[k] === valor) || 'resumen';
+    navigate(`/paneldecontrol?section=${seccion}`, { replace: true });
+  };
   const [searchTerm, setSearchTerm] = useState("");
   const [busqueda, setBusqueda] = useState("");
   const [pagina, setPagina] = useState(1);
@@ -1780,7 +1800,7 @@ const PanelControl = () => {
           </div>
 
           {/* Tabs Navigation */}
-          <Tabs value={activeTab} onValueChange={setActiveTab} className="space-y-6">
+          <Tabs value={activeTab} onValueChange={cambiarTab} className="space-y-6">
             <TabsList className="grid w-full grid-cols-4 bg-white border shadow-sm">
               <TabsTrigger value="overview" className="flex items-center gap-2">
                 <Activity className="h-4 w-4" />
