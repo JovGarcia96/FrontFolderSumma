@@ -2406,7 +2406,6 @@ const MisArchivos = () => {
                   )}
                 </Card>
                 )}
-                )}
 
                 <Card>
                   <div className="p-4 border-b bg-gray-50">
