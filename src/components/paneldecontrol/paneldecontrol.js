@@ -482,6 +482,35 @@ const SeccionPermisosArchivo = ({ idPrefijo, permisos, onCambiar, deshabilitado 
   </div>
 );
 
+/** Campo de contraseña con el "ojito" para ver/ocultar lo que se escribe. */
+const CampoSeguro = ({ id, valor, onChange, placeholder, autoComplete = "new-password", disabled = false }) => {
+  const [visible, setVisible] = React.useState(false);
+  return (
+    <div className="relative">
+      <Input
+        id={id}
+        type={visible ? "text" : "password"}
+        autoComplete={autoComplete}
+        placeholder={placeholder}
+        className="pr-10"
+        value={valor}
+        onChange={(e) => onChange(e.target.value)}
+        disabled={disabled}
+      />
+      <button
+        type="button"
+        onClick={() => setVisible((v) => !v)}
+        disabled={disabled}
+        title={visible ? "Ocultar contraseña" : "Mostrar contraseña"}
+        aria-label={visible ? "Ocultar contraseña" : "Mostrar contraseña"}
+        className="absolute right-2 top-1/2 -translate-y-1/2 p-1 rounded text-gray-500 hover:text-blue-600 hover:bg-blue-50 disabled:opacity-50"
+      >
+        {visible ? <EyeOff className="h-4 w-4" /> : <Eye className="h-4 w-4" />}
+      </button>
+    </div>
+  );
+};
+
 const TabsContext = React.createContext({ value: '', onChange: () => {} });
 
 const Tabs = ({ children, value, onValueChange, className = "" }) => (
@@ -2791,25 +2820,21 @@ const PanelControl = () => {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                         <div className="space-y-2">
                           <Label htmlFor="contrasenaUsuario">Contraseña</Label>
-                          <Input
+                          <CampoSeguro
                             id="contrasenaUsuario"
-                            type="password"
-                            autoComplete="new-password"
                             placeholder="Mínimo 10 caracteres"
-                            value={userForm.contrasena}
-                            onChange={(e) => setCampoUsuario('contrasena', e.target.value)}
+                            valor={userForm.contrasena}
+                            onChange={(v) => setCampoUsuario('contrasena', v)}
                             disabled={guardandoUsuario}
                           />
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="confirmacionContrasena">Confirmar contraseña</Label>
-                          <Input
+                          <CampoSeguro
                             id="confirmacionContrasena"
-                            type="password"
-                            autoComplete="new-password"
                             placeholder="Repite la contraseña"
-                            value={userForm.confirmacionContrasena}
-                            onChange={(e) => setCampoUsuario('confirmacionContrasena', e.target.value)}
+                            valor={userForm.confirmacionContrasena}
+                            onChange={(v) => setCampoUsuario('confirmacionContrasena', v)}
                             disabled={guardandoUsuario}
                           />
                         </div>
@@ -2869,29 +2894,21 @@ const PanelControl = () => {
                       <div className="grid grid-cols-1 sm:grid-cols-2 gap-4 pt-2">
                         <div className="space-y-2">
                           <Label htmlFor="contrasenaEditar">Nueva contraseña</Label>
-                          <Input
+                          <CampoSeguro
                             id="contrasenaEditar"
-                            type="password"
-                            autoComplete="new-password"
                             placeholder="Mínimo 10 caracteres"
-                            value={contrasenaEdicion.contrasena}
-                            onChange={(e) =>
-                              setContrasenaEdicion((actual) => ({ ...actual, contrasena: e.target.value }))
-                            }
+                            valor={contrasenaEdicion.contrasena}
+                            onChange={(v) => setContrasenaEdicion((actual) => ({ ...actual, contrasena: v }))}
                             disabled={guardandoUsuario}
                           />
                         </div>
                         <div className="space-y-2">
                           <Label htmlFor="confirmacionContrasenaEditar">Confirmar contraseña</Label>
-                          <Input
+                          <CampoSeguro
                             id="confirmacionContrasenaEditar"
-                            type="password"
-                            autoComplete="new-password"
                             placeholder="Repite la contraseña"
-                            value={contrasenaEdicion.confirmacion}
-                            onChange={(e) =>
-                              setContrasenaEdicion((actual) => ({ ...actual, confirmacion: e.target.value }))
-                            }
+                            valor={contrasenaEdicion.confirmacion}
+                            onChange={(v) => setContrasenaEdicion((actual) => ({ ...actual, confirmacion: v }))}
                             disabled={guardandoUsuario}
                           />
                         </div>
